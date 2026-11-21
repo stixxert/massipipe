@@ -57,6 +57,12 @@ To register the virtual environment for use with Jupyter notebooks, run
 ## Documentation
 [MassiPipe documentation](https://mh-skjelvareid.github.io/massipipe/)
 
+## Measurements
+[EXPERIMENTS.md](EXPERIMENTS.md) reports what a stage of this pipeline costs on a
+Pika L-sized image: time, peak memory, and where both go. Its tables are regenerated
+from the measurement rows in `raw/` by `scripts/check_doc.py`, and the scripts that
+produced those rows are in `scripts/`.
+
 ## Quick start
 ### Processing published (radiance) data
 Datasets which have already been processed by MassiPipe and have been exported/published
