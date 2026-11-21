@@ -700,7 +700,10 @@ TABLES = {
 # --------------------------------------------------------------------------- #
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--write", action="store_true")
+    parser.add_argument("--check", action="store_true",
+                        help="the default: compare every table with its raw rows")
+    parser.add_argument("--write", action="store_true",
+                        help="rewrite the tables from raw/ instead of comparing")
     args = parser.parse_args()
     text = DOC.read_text()
     stale, missing = [], []
