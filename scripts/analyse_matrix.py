@@ -74,6 +74,12 @@ def analyse_radiance(rows: list[dict], metric: str) -> None:
         print(f"  {impl:17s} {middle}, {output}")
 
 
+#: Stage -> the stage that brackets it. Used to drop a child that measured the same
+#: thing as its parent.
+CHILD_OF = {"glint_correct_radiance_images": "run_glint_correction",
+            "create_radiance_rgb_geotiff": "run_secondary_processing"}
+
+
 def analyse_stages(rows: list[dict]) -> None:
     grouped: dict[str, list[float]] = defaultdict(list)
     peaks: dict[str, list[float]] = defaultdict(list)
@@ -91,6 +97,16 @@ def analyse_stages(rows: list[dict]) -> None:
         products[row["stage"]].append(float(row.get("products", 0)))
     if current:
         runs.append(current)
+
+    # A bracketed child whose wall equals its parent's is the parent under another
+    # name -- the glint family is one step once its RGB export is switched off -- so
+    # printing both would read as two stages with the same cost.
+    for child, parent in CHILD_OF.items():
+        if child in grouped and parent in grouped \
+                and abs(statistics.median(grouped[child])
+                        - statistics.median(grouped[parent])) < 0.5:
+            for table in (grouped, peaks, added, products):
+                table.pop(child, None)
 
     totals = [sum(r["wall_s"] for r in run) for run in runs]
     total_med, total_low, total_high = summarise(totals)
