@@ -12,6 +12,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 from pathlib import Path
@@ -38,16 +39,20 @@ SPAN_COLORS = {
 SPAN_LABELS = {"data_load": "load", "data_compute": "compute", "data_save": "save"}
 REMAINDER_COLOR = "#BAB0AC"
 PROFILE_HATCHES = ("", "///", "...", "xxx")
+# Stage names whose leading token is the product, qualified by the tokens after it.
+PRODUCT_NAMES = ("radiance", "reflectance")
 # Ignore leftover time below this fraction of a bar's total (floating-point dust).
 SPAN_TOLERANCE = 1e-9
 # A child row carrying at least this share of its parent repeats the parent's bar.
 WRAPPER_SHARE = 0.99
+# Tint for the shaded part of a span block: wall time lost to non-CPU work (I/O, locks).
+LOSS_LIGHTEN = 0.78
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Compare total or mean wall and process CPU timings from one or more "
+            "Compare total or mean wall time and CPU time from one or more "
             "MassiPipe profile-event JSONL files."
         )
     )
@@ -271,12 +276,87 @@ def _share_of_parent(
     return float(summaries.get(tag_path, {}).get(metric, 0.0)) / parent_time
 
 
+def _stage_label(name: str) -> str:
+    """Reorder a product stage name so its modifiers come first.
+
+    ``radiance_gc_rgb`` becomes ``gc / rgb / radiance``: the product keeps the last
+    position, its qualifiers read as the path that led to it.
+    """
+
+    tokens = name.split("_")
+    if len(tokens) > 1 and tokens[0] in PRODUCT_NAMES:
+        return " / ".join([*tokens[1:], tokens[0]])
+    return name
+
+
+def first_start_ns(paths: list[Path]) -> dict[tuple[str, ...], int]:
+    """Earliest start time recorded for each tag path, used to order rows in time."""
+
+    first: dict[tuple[str, ...], int] = {}
+    for path in paths:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                event = json.loads(line)
+                tags = tuple(event["tags"])
+                start_ns = int(event["start_ns"])
+                if start_ns < first.get(tags, math.inf):
+                    first[tags] = start_ns
+    return first
+
+
+def _chronological_rows(
+    tags: list[tuple[str, ...]],
+    start_order: dict[tuple[str, ...], int],
+) -> list[tuple[str, ...]]:
+    """Order rows by when each tag path first ran, keeping the given order for ties.
+
+    Tag paths without a recorded start (for example a tag only present in an older
+    profile) fall back to their ranked position at the end.
+    """
+
+    fallback = {tag_path: index for index, tag_path in enumerate(tags)}
+    return sorted(
+        tags,
+        key=lambda tag_path: (start_order.get(tag_path, math.inf), fallback[tag_path]),
+    )
+
+
+def _row_label(tags: tuple[str, ...]) -> str:
+    """Label a tag path for the y axis, dropping the root run tag from stages."""
+
+    if not tags:
+        return ""
+    if len(tags) == 1:
+        return tags[0]
+
+    ancestors, stage = tags[:-1], tags[-1]
+    return " / ".join([*ancestors[1:], _stage_label(stage)])
+
+
 def plot_profiles(
     profiles: list[tuple[str, dict[tuple[str, ...], dict[str, Any]]]],
     output_path: Path,
     top: int,
     statistic: str,
+    start_order: dict[tuple[str, ...], int] | None = None,
+    width: float = 12.0,
+    height: float | None = None,
+    row_labels: dict[tuple[str, ...], str] | None = None,
+    title: tuple[str, str] | None = None,
+    xlabel: str | None = None,
+    bar_labels: tuple[str, str] | None = None,
+    tight_bounding: bool = True,
+    bottom_pad: float = 0.0,
+    legend_title: str | None = None,
 ) -> list[tuple[str, ...]]:
+    """Draw the profile chart.
+
+    `width`, `height`, `row_labels`, `title`, `xlabel`, `bar_labels` and
+    `tight_bounding` are optional and change nothing by default: they exist so the
+    same chart can be drawn at a printed page width (no tight crop, so the canvas is
+    exactly that width), with the names used in a report, a title that says what the
+    bars measure, and the top/bottom bars spelt out next to the first row.
+    """
     all_tags = set().union(*(set(summaries) for _, summaries in profiles))
     ranking_metric = f"wall_time_ns_{statistic}"
     ranked_tags = sorted(
@@ -289,91 +369,158 @@ def plot_profiles(
     shown_tags = _stage_rows(ranked_tags)
     shown_tags = _drop_wrapper_rows(shown_tags, profiles, ranking_metric)
     shown_tags = shown_tags[:top] if top else shown_tags
+    if start_order:
+        shown_tags = _chronological_rows(shown_tags, start_order)
 
     if not shown_tags:
         raise ValueError("no tag paths to plot")
 
-    figure_height = max(4.5, 0.42 * len(shown_tags) + 2.0)
-    figure, axis = plt.subplots(figsize=(12, figure_height))
+    figure_height = height if height is not None else max(
+        4.5, 0.42 * len(shown_tags) + 2.0)
+    figure, axis = plt.subplots(figsize=(width, figure_height))
     y_positions = list(range(len(shown_tags)))
     group_height = 0.8
-    metric_series = (
-        ("wall_time_ns", "wall", 0.0),
-        ("cpu_time_ns", "process CPU", 0.5),
-    )
-    series_count = len(profiles) * len(metric_series)
+    series_count = len(profiles) * 2
     bar_height = group_height / series_count
     time_label = "Total" if statistic == "total" else "Mean"
 
-    # One bar per phase: split into its load / compute / save spans and shaded
-    # solid for wall time, light for process CPU time, so both the composition of
-    # a phase and its waiting-on-I/O can be read inside the same bar.
+    # Both bars of a row share the wall-time skeleton, so every load / compute / save
+    # block sits directly above its own CPU counterpart and the two bars share a scale.
+    # The part of a block with no CPU time is shaded: the span's loss relative to its
+    # own wall time, i.e. what it spent on I/O, locks or waiting instead of computing.
     series_index = 0
     for profile_index, (label, summaries) in enumerate(profiles):
         children = _tag_children(summaries)
         hatch = PROFILE_HATCHES[profile_index % len(PROFILE_HATCHES)]
-        for metric, _, lighten in metric_series:
-            offset = (series_index - (series_count - 1) / 2) * bar_height
-            for position, tags in zip(y_positions, shown_tags):
-                left = 0.0
-                segments = _category_segments(summaries, children, tags, metric, statistic)
-                for span, value in segments:
-                    color = SPAN_COLORS.get(span, REMAINDER_COLOR)
+        wall_offset = (series_index - (series_count - 1) / 2) * bar_height
+        cpu_offset = (series_index + 1 - (series_count - 1) / 2) * bar_height
+        series_index += 2
+
+        for position, tags in zip(y_positions, shown_tags):
+            wall_segments = _category_segments(
+                summaries, children, tags, "wall_time_ns", statistic
+            )
+            cpu_segments = dict(
+                _category_segments(summaries, children, tags, "cpu_time_ns", statistic)
+            )
+
+            left = 0.0
+            for span, wall_time in wall_segments:
+                color = SPAN_COLORS.get(span, REMAINDER_COLOR)
+                axis.barh(
+                    position + wall_offset,
+                    wall_time,
+                    left=left,
+                    height=bar_height * 0.88,
+                    color=color,
+                    edgecolor=color,
+                    linewidth=0.5,
+                    hatch=hatch,
+                )
+
+                cpu_time = min(cpu_segments.get(span, 0.0), wall_time)
+                if cpu_time > 0.0:
                     axis.barh(
-                        position + offset,
-                        value,
+                        position + cpu_offset,
+                        cpu_time,
                         left=left,
                         height=bar_height * 0.88,
-                        color=_lighten(color, lighten),
+                        color=color,
                         edgecolor=color,
                         linewidth=0.5,
                         hatch=hatch,
                     )
-                    left += value
+                loss = wall_time - cpu_time
+                if loss > 0.0:
+                    axis.barh(
+                        position + cpu_offset,
+                        loss,
+                        left=left + cpu_time,
+                        height=bar_height * 0.88,
+                        color=_lighten(color, LOSS_LIGHTEN),
+                        edgecolor=color,
+                        linewidth=0.4,
+                    )
+                left += wall_time
 
-                if statistic == "mean":
-                    mean, lower, upper = _duration_seconds(summaries.get(tags), metric, statistic)
-                    if math.isfinite(mean):
-                        axis.errorbar(
-                            mean,
-                            position + offset,
-                            xerr=[[lower], [upper]],
-                            fmt="none",
-                            ecolor="#404040",
-                            elinewidth=0.8,
-                            capsize=2,
-                        )
-            series_index += 1
+            if statistic == "mean":
+                mean, lower, upper = _duration_seconds(
+                    summaries.get(tags), "wall_time_ns", statistic
+                )
+                if math.isfinite(mean):
+                    axis.errorbar(
+                        mean,
+                        position + wall_offset,
+                        xerr=[[lower], [upper]],
+                        fmt="none",
+                        ecolor="#404040",
+                        elinewidth=0.8,
+                        capsize=2,
+                    )
 
-    axis.set_title("wall time (solid) vs process CPU time (light), split by load / compute / save")
-    axis.set_xlabel(f"{time_label} time (s)")
+    if title is None:
+        axis.set_title("top: wall time · bottom: CPU time · shaded = relative loss")
+    elif title[0]:
+        axis.set_title(title[0])
+    axis.set_xlabel(xlabel if xlabel else f"{time_label} time (s)")
     axis.grid(axis="x", alpha=0.25)
     axis.set_axisbelow(True)
     axis.tick_params(axis="y", length=0)
 
+    if bar_labels and shown_tags:
+        # spell out the two bars once, on the first row, instead of leaving the reader
+        # to work it out from the title
+        first = y_positions[0]
+        for text, offset in zip(bar_labels, (wall_offset, cpu_offset)):
+            axis.annotate(
+                text,
+                xy=(axis.get_xlim()[1], first + offset),
+                xytext=(2.0, 0.0),
+                textcoords="offset points",
+                va="center",
+                ha="left",
+                fontsize=7.5,
+                color="#404040",
+                annotation_clip=False,
+            )
+
     axis.set_yticks(y_positions)
-    axis.set_yticklabels([" / ".join(tags) for tags in shown_tags])
+    axis.set_yticklabels([
+        (row_labels or {}).get(tags) or _row_label(tags) for tags in shown_tags])
     axis.invert_yaxis()
 
-    figure.suptitle(f"MassiPipe benchmark profile — {time_label.lower()} time", y=0.995)
+    if title is None:
+        figure.suptitle(f"MassiPipe benchmark — {time_label.lower()} time", y=0.995)
+    elif title[1]:
+        figure.suptitle(title[1], y=0.995)
     span_handles = [
         Patch(facecolor=SPAN_COLORS[span], edgecolor=SPAN_COLORS[span], label=SPAN_LABELS[span])
         for span in SPAN_TAGS
     ]
-    span_handles.append(Patch(facecolor=REMAINDER_COLOR, edgecolor=REMAINDER_COLOR, label="rest"))
+    span_handles.append(
+        Patch(facecolor=REMAINDER_COLOR, edgecolor=REMAINDER_COLOR, label="other")
+    )
+    span_handles.append(
+        Patch(
+            facecolor=_lighten(REMAINDER_COLOR, LOSS_LIGHTEN),
+            edgecolor=REMAINDER_COLOR,
+            label="I/O wait",
+        )
+    )
 
     # Figure legends sit above the axes, outside tight_layout's reach, so their
     # bands are reserved in pixels and converted to the figure's fractions; that
     # keeps the gap constant no matter how many tag paths are drawn.
     height_px = figure.get_figheight() * figure.dpi
     legend_y = 1.0 - 20.0 / height_px
-    figure.legend(
+    legends = [figure.legend(
         handles=span_handles,
         loc="upper center",
         bbox_to_anchor=(0.5, legend_y),
         ncol=len(span_handles),
-    )
-    layout_top = 1.0 - 17.0 / height_px
+        title=legend_title,
+        title_fontsize="small",
+    )]
 
     if len(profiles) > 1:
         # Colour already encodes the span, so profiles are told apart by hatching.
@@ -386,18 +533,29 @@ def plot_profiles(
             )
             for index, (label, _) in enumerate(profiles)
         ]
-        figure.legend(
+        legends.append(figure.legend(
             handles=profile_handles,
             loc="upper center",
             bbox_to_anchor=(0.5, legend_y - 32.0 / height_px),
             ncol=min(len(profile_handles), 4),
-        )
-        layout_top = 1.0 - 49.0 / height_px
+        ))
+
+    # Reserve the band the legends actually occupy rather than a number typed when
+    # there was one legend of one row: a title adds height, and a hard-coded 17 px
+    # gap then puts the top row's bars underneath the legend.
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    lowest_legend_px = min(lg.get_window_extent(renderer).y0 for lg in legends)
+    layout_top = max(0.5, (lowest_legend_px - 6.0) / height_px)
 
     figure.tight_layout(rect=(0, 0, 1, layout_top))
+    if bottom_pad:
+        # an uncropped canvas has hard edges, so the x label's descenders need room
+        figure.subplots_adjust(bottom=figure.subplotpars.bottom + bottom_pad)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(output_path, dpi=160, bbox_inches="tight")
+    figure.savefig(output_path, dpi=160,
+                   bbox_inches="tight" if tight_bounding else None)
     plt.close(figure)
     return shown_tags
 
@@ -408,7 +566,13 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         profiles = load_profiles(args.profiles, args.labels, tag_prefix)
-        shown_tags = plot_profiles(profiles, args.output, args.top, args.statistic)
+        shown_tags = plot_profiles(
+            profiles,
+            args.output,
+            args.top,
+            args.statistic,
+            start_order=first_start_ns(args.profiles),
+        )
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
