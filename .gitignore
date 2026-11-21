@@ -171,3 +171,6 @@ notebooks/modify_datasets/
 notes/
 uv.lock
 draft/
+
+# experiment scratch: runs/ is a pipeline batch in progress, raw/ is what is kept
+runs/
