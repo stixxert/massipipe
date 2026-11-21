@@ -1,0 +1,33 @@
+A 50-cell re-run of the stage matrix at 1 000 lines (1.08 GB float32 BIP), produced to
+prove the setup accounting rather than to replace raw/stage.jsonl.
+
+The 50 rows — and the four spot-check cells mentioned at the end — are not kept, because
+no table in EXPERIMENTS.md is drawn from them. This note is the record of what they
+showed.
+
+Why not the corpus cube. raw/stage.jsonl is the 2 000-line matrix, and re-running it
+needs the box that made it: the three whole-cube readers allocate 4.12 GB (spectral),
+4.75 GB (rasterio) and 2.06 GB anonymous (memory map, plus 2.16 GB of file pages the
+kernel must be free to keep). This sandbox has 3 989 MB of RAM and no swap, and both
+`bench_stage.py cell spectral cold` and `cell rasterio cold` at 2 000 lines were killed
+by the OOM killer before writing a row. A cell that survives by having its mapped pages
+reclaimed reports a lower peak and a slower read - exactly the state that made 60 of
+experiment B's rows unquotable - so the corpus matrix is not measured here at any size.
+
+What this file proves, on 50 cells:
+
+    wall_s == total_s + setup_s        in 50/50 rows (|error| <= 0.002 s)
+    unaccounted_s <= 0.01 s            in 44/50 rows
+    setup_s recorded per row           0.002 s whole-cube, 0.011-0.045 s chunked
+    cold integrity                     resident_before_mb <= 1.0 in 25/25 cold rows
+
+The six rows over 0.01 s are VM stalls, not harness: one cell carries 11.5 s of wall
+clock between two consecutive statements, and this guest has 2 vCPU and a 20 GB overlay
+on a host filesystem that is 97% full. They are why this file is a proof of the
+instrumentation and not a table of A: the corpus numbers stay in raw/stage.jsonl.
+
+The whole-cube harness reading that this change moves out of the stage (VmHWM +
+smaps_rollup, 60-130 ms on a 2.16 GB process) could not be re-demonstrated here because
+the cells that carry it are the cells that OOM; the chunked cells at 2 000 lines were
+spot-checked instead, on four cells whose rows are not kept: setup_s 0.011-0.034 s and
+unaccounted_s 0.000 in all four.

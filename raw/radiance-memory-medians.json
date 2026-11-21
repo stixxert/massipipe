@@ -1,0 +1,57 @@
+{
+  "reference": {
+    "n": 3,
+    "file_mb": 1030.0,
+    "peak_load_mb": 4119.5,
+    "held_mb": 2306.8,
+    "added_mb": 4119.6,
+    "peak_convert_mb": 6426.4,
+    "added_min_mb": 4119.5,
+    "added_max_mb": 4119.7,
+    "reset_ok": true
+  },
+  "numpy-opt": {
+    "n": 3,
+    "file_mb": 1030.0,
+    "peak_load_mb": 4119.4,
+    "held_mb": 2306.6,
+    "added_mb": 4119.6,
+    "peak_convert_mb": 6426.2,
+    "added_min_mb": 4119.4,
+    "added_max_mb": 4119.6,
+    "reset_ok": true
+  },
+  "numpy-threaded": {
+    "n": 3,
+    "file_mb": 1030.0,
+    "peak_load_mb": 4119.7,
+    "held_mb": 2306.7,
+    "added_mb": 2185.2,
+    "peak_convert_mb": 4491.9,
+    "added_min_mb": 2021.2,
+    "added_max_mb": 2260.5,
+    "reset_ok": true
+  },
+  "numba": {
+    "n": 3,
+    "file_mb": 1030.0,
+    "peak_load_mb": 4119.4,
+    "held_mb": 2306.7,
+    "added_mb": 1081.1,
+    "peak_convert_mb": 3387.8,
+    "added_min_mb": 1081.1,
+    "added_max_mb": 1081.1,
+    "reset_ok": true
+  },
+  "numba-parallel": {
+    "n": 3,
+    "file_mb": 1030.0,
+    "peak_load_mb": 4119.4,
+    "held_mb": 2306.7,
+    "added_mb": 1087.4,
+    "peak_convert_mb": 3394.0,
+    "added_min_mb": 1087.4,
+    "added_max_mb": 1087.4,
+    "reset_ok": true
+  }
+}

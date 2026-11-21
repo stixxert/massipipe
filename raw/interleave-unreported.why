@@ -1,0 +1,34 @@
+36 of the 90 cells in `raw/interleave.jsonl`: two access patterns that experiment D
+measured and does NOT report.
+
+Which cells. `reader` x `pattern` in {walking the bands one at a time, reading 20 000
+individual pixel spectra} x 3 interleaves x 3 rotated reps, both readers, same cell
+shape, same certified-cold harness and the same fingerprints as the 54 reported rows -
+they are not a different measurement, they are two patterns removed from the table.
+
+Why not reported. Neither pattern is something MassiPipe does: it reads the cube whole,
+reads it in 64-line blocks, or keeps three bands for a preview. A row that no later
+sentence in EXPERIMENTS.md consumes is cut by the rule in *Mechanism or multiplier*, and
+what these two would demonstrate - a stride costs what it skips, and a GDAL read pays per
+window it opens - is documented (ENVI / Library of Congress on interleave; GDAL's block
+model; Drepper 2007 section 6.4 on strided access and prefetch). Experiment D's job is the
+magnitude of the interleave on local NVMe for the access patterns the pipeline actually
+uses, and those three rows are still reported.
+
+Medians, for the record only. Seconds per access pattern, median over the reps:
+
+    rasterio     bands    bsq 1.061   bil 1.795   bip 1.186
+    rasterio     spectra  bsq 35.609  bil 34.025  bip 34.395
+    memmap       bands    bsq 0.087   bil 0.148   bip 1.960
+    memmap       spectra  bsq 0.116   bil 0.128   bip 0.080
+
+Not quotable. `scripts/check_doc.py` holds these two patterns in its `UNREPORTED` table
+with this reason and this source, and fails if either pattern is reported in a table or
+if its row label appears anywhere in EXPERIMENTS.md. Re-introducing one means deleting
+its entry there first, deliberately.
+
+What would earn the rows back. A stage that reads one band at a time (a per-band glint or
+a band-subset product) or one that samples individual spectra (a spectral library match).
+If such a stage ships, the pattern stops being hypothetical, the row decides something,
+and it comes back - at that point re-measured against the shipped stage rather than
+quoted from here.
