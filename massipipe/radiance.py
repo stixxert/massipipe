@@ -16,6 +16,7 @@ import logging
 import os
 import zipfile
 from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal, Protocol, Union
 
@@ -29,6 +30,15 @@ from massipipe.timing import profiled
 
 # Get logger
 logger = logging.getLogger(__name__)
+
+
+#: Lines per block in the block-wise (threaded) NumPy radiance conversion. 64 lines is
+#: 69 MB of float32 on a Pika-L image: large enough to amortise the call, small enough
+#: that the intermediate is a buffer rather than a cube.
+_NUMPY_BLOCK_LINES = 64
+
+#: Blocks per worker in the threaded converter, so an uneven machine still balances out.
+_NUMPY_BLOCKS_PER_WORKER = 4
 
 
 class RadianceCalibrationDataset:
@@ -593,6 +603,84 @@ class NumpyOptimisedRadianceConverter(RadianceConverter):
         return _np_common(raw_image, dark_frame, rad_conv_frame,
                           self.set_saturated_pixels_to_zero, self.saturation_value)
 
+
+def _np_common_block(raw_image: NDArray,
+                     dark_frame: NDArray,
+                     rad_conv_frame: NDArray,
+                     set_saturated_pixels_to_zero: bool,
+                     saturation_value: float,
+                     ) -> NDArray:
+    """`_np_common`, applied to the cube in blocks so the temporaries stay small.
+
+    The arithmetic is the reference's own, called unchanged: what differs is that a
+    block of lines is converted at a time, so the float32 intermediate is one block
+    instead of one cube. That is the whole content of "make NumPy cheaper here".
+    """
+    lines, samples, bands = raw_image.shape
+    radiance_image = np.empty((lines, samples, bands), dtype=np.uint16)
+    block = max(1, min(lines, _NUMPY_BLOCK_LINES))
+    for lo in range(0, lines, block):
+        hi = min(lo + block, lines)
+        radiance_image[lo:hi] = _np_common(np.ascontiguousarray(raw_image[lo:hi]),
+                                           dark_frame, rad_conv_frame,
+                                           set_saturated_pixels_to_zero,
+                                           saturation_value)
+    return radiance_image
+
+
+class NumpyOptimisedThreadedRadianceConverter(RadianceConverter):
+    """The NumPy reference, with the block loop handed to a thread pool.
+
+    Included in the measurement because "make NumPy faster" usually means "use
+    threads", and a recommendation for fused kernels should be measured against
+    that alternative rather than assumed to beat it. Each thread converts its own
+    block into the shared output array, so no locking is needed: the blocks are
+    disjoint slices of a pre-allocated result.
+    """
+
+    def __init__(self,
+                 radiance_calibration_file: Union[Path, str],
+                 set_saturated_pixels_to_zero: Union[bool, None] = True,
+                 saturation_value: int = 2**12 - 1,
+                 workers: Union[int, None] = None,):
+        super().__init__(radiance_calibration_file, set_saturated_pixels_to_zero, saturation_value)
+        self.workers = workers or (os.cpu_count() or 1)
+
+    def prepare(self):
+        pass
+
+    @profiled("data_compute")
+    def convert_raw_image(self, raw_image: NDArray, **kwargs) -> NDArray:
+        return self.convert_raw_image_to_radiance(raw_image, kwargs)
+
+    def convert_raw_image_to_radiance(
+        self,
+        raw_image: NDArray,
+        raw_image_metadata: dict,
+    ) -> NDArray:
+        # Through self, not super(): a subclass that supplies the frames (a test, or a
+        # camera with a different calibration source) then needs no other hook.
+        dark_frame, rad_conv_frame = self.prepare_calibration_data(raw_image_metadata)
+
+        lines, samples, bands = raw_image.shape
+        radiance_image = np.empty((lines, samples, bands), dtype=np.uint16)
+        # Several blocks per worker, so an uneven machine still balances out.
+        block = max(1, lines // (self.workers * _NUMPY_BLOCKS_PER_WORKER))
+        spans = [(lo, min(lo + block, lines)) for lo in range(0, lines, block)]
+
+        def convert(span: tuple[int, int]) -> None:
+            lo, hi = span
+            radiance_image[lo:hi] = _np_common(np.ascontiguousarray(raw_image[lo:hi]),
+                                               dark_frame, rad_conv_frame,
+                                               self.set_saturated_pixels_to_zero,
+                                               self.saturation_value)
+
+        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+            list(pool.map(convert, spans))
+
+        return radiance_image
+
+
 @njit(parallel=False, cache=False)
 def _njit_noparallel(raw_image: NDArray,
                dark_frame: NDArray,
@@ -621,7 +709,13 @@ def _njit_noparallel(raw_image: NDArray,
                 dark_value = dark_frame[0, sample, band]
                 rad_conv = rad_conv_frame[0, sample, band]
 
-                value = (raw_value - dark_value) * rad_conv
+                # Do the arithmetic in float32, as NumPy does. In float64
+                # this product crosses a handful of exact-integer boundaries
+                # the other way, and the truncation below then differs from
+                # the reference implementation by one microflick.
+                value = np.float32(
+                    (np.float32(raw_value) - dark_value) * rad_conv
+                )
 
                 if value < 0.0 or saturated:
                     value = 0.0
@@ -655,7 +749,13 @@ def _njit_parallel(raw_image: NDArray,
                 dark_value = dark_frame[0, sample, band]
                 rad_conv = rad_conv_frame[0, sample, band]
 
-                value = (raw_value - dark_value) * rad_conv
+                # Do the arithmetic in float32, as NumPy does. In float64
+                # this product crosses a handful of exact-integer boundaries
+                # the other way, and the truncation below then differs from
+                # the reference implementation by one microflick.
+                value = np.float32(
+                    (np.float32(raw_value) - dark_value) * rad_conv
+                )
 
                 if value < 0.0 or saturated:
                     value = 0.0
