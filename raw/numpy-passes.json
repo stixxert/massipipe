@@ -1,5 +1,5 @@
 {
- "cube": "/srv/fast/corpus/0_raw/flight01/flight01_Pika_L_1.bil",
+ "cube": "/srv/fast/hsibench/corpus/0_raw/flight01/flight01_Pika_L_1.bil",
  "shape": [
   2000,
   900,
@@ -14,16 +14,16 @@
  "block_lines": 64,
  "workers": 12,
  "reps": 3,
- "load_s": 2.69872248894535,
+ "load_s": 3.1556417949977913,
  "passes": {
-  "sub": 0.4400462458143011,
-  "mul": 0.1337049234425649,
-  "max": 0.18953424179926515,
-  "sat_any": 0.14571168483234942,
-  "sat_write": 0.0006468528881669044,
-  "cast": 0.2638623269740492
+  "sub": 0.4575581840326777,
+  "mul": 0.14387447697663447,
+  "max": 0.19373220299894456,
+  "sat_any": 0.15628149897383992,
+  "sat_write": 0.0007061200085445307,
+  "cast": 0.2771968490051222
  },
- "passes_total_s": 1.1735062757506967,
+ "passes_total_s": 1.2293493319957634,
  "moved_mb": {
   "sub": 4320.0,
   "mul": 4320.0,
@@ -33,11 +33,11 @@
   "cast": 3240.0
  },
  "variants": {
-  "shipped, 1 thread": 1.2339390630368143,
-  "shipped, 12 threads": 1.0365895520662889,
-  "no sat, 12 threads": 0.8995419890852645,
-  "contiguous in, 12 threads": 1.0368963800137863,
-  "numba, 1 thread": 1.0543331539956853,
-  "numba parallel, 12 threads": 0.2913402660051361
+  "shipped, 1 thread": 1.3566793909994885,
+  "shipped, 12 threads": 1.037642629002221,
+  "no sat, 12 threads": 0.9141876739959116,
+  "contiguous in, 12 threads": 1.0426649260043632,
+  "numba, 1 thread": 1.0212051829948905,
+  "numba parallel, 12 threads": 0.29073235100077
  }
 }

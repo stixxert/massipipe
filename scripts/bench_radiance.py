@@ -23,15 +23,16 @@ Five configurations, differing only in how the maths is executed:
 
     reference        the class the pipeline ships today, verbatim
     numpy-opt        same result, fewer temporaries
-    numpy-threaded   the same maths, applied to line blocks on N threads;
-                     N is `HSI_RADIANCE_WORKERS`, recorded per row
+    numpy-threaded   the same whole-cube allocation as numpy-opt, with the line
+                     ranges handed to N threads; N is recorded per row
     numba            compiled, writes straight into the uint16 output
     numba-parallel   the same, threaded (prange, i.e. numba's OpenMP layer)
 
 `reference` is the baseline, so the interesting columns are `convert_s` and
 `peak_stage_mb`: the cold read and the write are identical across all five and
-only shift the stage total. `numpy-threaded` exists to separate "numba" from
-"parallel": if threads could not reach a kernel, the numba win would be a claim
+only shift the stage total. `numpy-threaded` uses the same whole-cube allocation
+as `numpy-opt`; only the thread count changes. It exists to separate "numba" from
+"parallel": if threads could not reach a kernel, the Numba win would be a claim
 about a compiler rather than about the parallelism.
 """
 
@@ -40,6 +41,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -54,6 +56,7 @@ from massipipe import utils as mpu  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cache_control import evict_and_certify  # noqa: E402
+from radiance_arms import threaded_convert_shared  # noqa: E402
 
 IMPLS = ("reference", "numpy-opt", "numpy-threaded", "numba", "numba-parallel")
 
@@ -61,51 +64,6 @@ IMPLS = ("reference", "numpy-opt", "numpy-threaded", "numba", "numba-parallel")
 def thread_count() -> int:
     """Threads for the threaded arms, so the thread count is a recorded factor."""
     return max(1, int(os.environ.get("HSI_RADIANCE_WORKERS", os.cpu_count() or 1)))
-
-
-def numpy_threaded(raw, dark, radconv, sat_zero, sat_value, workers=None):
-    """The shipped NumPy arithmetic, applied to line blocks on several threads.
-
-    Not part of MassiPipe: it exists to separate "numba" from "parallel". The
-    per-pixel maths is RadianceConverter's own — the same ops as `_np_common`, in
-    place — so the numbers are identical by construction and `verify` proves it
-    byte for byte; what changes is that each thread holds a block-sized float32
-    slab instead of the whole cube, and the blocks run at once.
-
-    Each thread reuses its block slab rather than allocating one per block. A fresh
-    cube-sized float32 is a page-fault storm on first touch (measured in A), and at
-    a block per thread it is still 100s of MB: recycle it, or the arm measures the
-    allocator instead of the arithmetic.
-    """
-    import concurrent.futures
-    import threading
-
-    lines = raw.shape[0]
-    out = np.empty(raw.shape[:2] + (raw.shape[2],), dtype=np.uint16)
-    n_workers = max(1, workers or thread_count())
-    step = max(1, lines // (n_workers * 4))
-    blocks = [(y, min(lines, y + step)) for y in range(0, lines, step)]
-    slabs = threading.local()
-
-    def work(block):
-        lo, hi = block
-        rows = hi - lo
-        slab = getattr(slabs, "value", None)
-        if slab is None or slab.shape[0] < rows:
-            slab = slabs.value = np.empty(
-                (rows,) + raw.shape[1:], dtype=np.float32)
-        target = slab[:rows]
-        # the same ops as _np_common, in place into the thread's own slab
-        np.subtract(raw[lo:hi], dark, out=target)
-        np.multiply(target, radconv, out=target)
-        np.maximum(target, 0, out=target)
-        if sat_zero:
-            target[np.any(raw[lo:hi] >= sat_value, axis=2)] = 0
-        out[lo:hi] = target.astype(np.uint16)
-
-    with concurrent.futures.ThreadPoolExecutor(n_workers) as pool:
-        list(pool.map(work, blocks))
-    return out
 
 
 DATA = Path(os.environ.get("HSI_DATA", "~/hsibench-data")).expanduser()
@@ -186,7 +144,10 @@ def make_kernel(impl: str):
     if impl == "numpy-opt":
         return radiance_module._np_common
     if impl == "numpy-threaded":
-        return numpy_threaded
+        def threaded(raw, dark, radconv, sat_zero, sat_value):
+            return threaded_convert_shared(raw, dark, radconv, sat_zero, sat_value,
+                                           workers=thread_count())
+        return threaded
     if impl == "numba":
         return radiance_module._njit_noparallel
     if impl == "numba-parallel":
@@ -253,6 +214,12 @@ def cell(impl: str, dataset: Path, raw_index: int = 0, cache: str = "cold") -> d
     out_dir = dataset / "_write"
     out_dir.mkdir(exist_ok=True)
     header_path = out_dir / f"out_{os.getpid()}.bip.hdr"
+
+    # Compile/warm the kernel before the clock starts. A fresh process per cell is
+    # required for the memory mark, but it must not charge Numba's first-call
+    # compilation or its thread-pool start to the conversion. One line compiles the
+    # kernel but starts no parallel region; 200 lines starts the pool as well.
+    kernel(image[:min(image.shape[0], 200)], dark, radconv, sat_zero, sat_value)
 
     t0 = time.perf_counter()
     out = kernel(image, dark, radconv, sat_zero, sat_value)
@@ -331,6 +298,27 @@ def check_row(row: dict, known_keep: dict[str, float]) -> None:
         raise SystemExit(f"output_mb {row['output_mb']} does not match the shape")
 
 
+def cell_in_subprocess(impl: str, dataset: Path, index: int, cache: str,
+                       rep: int) -> dict:
+    """Measure one cell in a fresh process, so VmHWM starts at zero.
+
+    A high-water mark never comes down. Calling `cell()` in the driver's own
+    process would report the first cell's peak for every later row — the defect
+    that made all five arms print the same stage peak. One process per cell is
+    the measurement, not an optimisation.
+    """
+    finished = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "cell", impl,
+         "--dataset", str(dataset), "--raw-index", str(index)],
+        capture_output=True, text=True, check=False,
+    )
+    if finished.returncode != 0:
+        raise SystemExit(f"cell {impl} {index} failed:\n{finished.stdout}\n{finished.stderr}")
+    row = json.loads(finished.stdout.strip().splitlines()[-1])
+    row["rep"] = rep
+    return row
+
+
 def run(dataset: Path, reps: int, output: Path) -> None:
     """Every configuration on every image, rotated so no cell keeps first place.
 
@@ -364,8 +352,7 @@ def run(dataset: Path, reps: int, output: Path) -> None:
                 if key in seen:
                     skipped += 1
                     continue
-                row = cell(impl, dataset, index, cache)
-                row["rep"] = rep
+                row = cell_in_subprocess(impl, dataset, index, cache, rep)
                 key = (row["dataset"], row["raw"], row["impl"], row["cache"], rep)
                 if key in seen:
                     skipped += 1

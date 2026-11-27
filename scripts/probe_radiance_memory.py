@@ -40,6 +40,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from radiance_arms import NumpyOptimisedThreadedRadianceConverter  # noqa: E402
+
 IMPLS = ["reference", "numpy-opt", "numpy-threaded", "numba", "numba-parallel"]
 
 # The classes the probe drives, by the names experiment B uses for them.
@@ -107,7 +109,10 @@ def cell(impl: str, dataset: Path, raw_index: int = 0) -> dict:
     load = status()
     peak_load_mb = load["hwm_mb"] - baseline_mb
 
-    converter_class = getattr(mr, CLASSES[impl])
+    if impl == "numpy-threaded":
+        converter_class = NumpyOptimisedThreadedRadianceConverter
+    else:
+        converter_class = getattr(mr, CLASSES[impl])
     converter = converter_class(calibration)
     # calibration frames are read before the boundary so that the measured addition is
     # the conversion's arithmetic and not the calibration's two small frames
@@ -126,6 +131,8 @@ def cell(impl: str, dataset: Path, raw_index: int = 0) -> dict:
         "image": raw.name,
         "shape": [lines, samples, bands],
         "dtype": str(image.dtype),
+        # MiB, like every other figure this probe records: the stage benchmark's file_mb is
+        # decimal MB, so the two are not interchangeable
         "file_mb": round(raw.stat().st_size / 2 ** 20, 1),
         "load_s": round(load_s, 3),
         "peak_load_mb": round(peak_load_mb, 1),

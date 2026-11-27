@@ -1,48 +1,30 @@
-# raw/radiance-matrix.jsonl: what it is, what was parked beside it, and one gap
+# raw/radiance-matrix.jsonl
 
-`raw/radiance-matrix.jsonl` is 300 cells: the 20 corpus images x 5 implementations x
-3 rotated reps, one fresh process per cell, cold certified, `dataset: corpus`,
-`shape: whole`, `file_mb: 1030`. Its medians are exactly the ones in
-`raw/radiance-medians.json` and exactly the radiance table in EXPERIMENTS.md, which is
-what `scripts/check_doc.py` verifies. The threaded arm in that table is the 12-worker run.
+300 cells: 20 corpus images × 5 implementations × 3 rotated reps, one fresh
+process per cell, cold certified, `dataset: corpus`, `shape: whole`,
+`file_mb: 1030`. A peak is a high-water mark, so the process-per-cell rule is
+part of the measurement: running the loop in one process made every row report
+the first cell's peak. The file records `threads`, `loadavg1`, `mem_available_mb`
+and `swap_free_mb` per row.
 
-    reference         load 3.00  convert 3.187 (1.176-3.893)  stage 7.75
-    numpy-opt         load 3.00  convert 3.167 (1.231-3.897)  stage 7.78
-    numpy-threaded    load 3.00  convert 1.325 (1.291-1.378)  stage 5.95
-    numba             load 3.02  convert 0.992 (0.957-1.319)  stage 5.29
-    numba-parallel    load 3.00  convert 0.275 (0.220-0.822)  stage 4.58
+The five arms are the implementations in `scripts/bench_radiance.py`.
+`numpy-opt` and `numpy-threaded` use the same allocation — one whole float32 cube
+and one uint16 output — and differ only in thread count. `numpy-threaded` is 12
+workers on this 12-thread machine. `numba` and `numba-parallel` are the shipped
+fused kernels.
 
-**A third run was measured and is not quotable.** A top-up run of the 60 threaded cells
-came out with `peak_array_mb` at 4 120 MB in 47 of 60 cells against 6 179 MB here, and
-every one of those cells loaded the same 1 030 MB file in 3.4-4.9 s where this file takes
-2.78-2.96 s. `peak_array_mb` is sampled straight after `read_envi`, before any kernel
-runs, so it cannot depend on the implementation: the kernel reclaimed the memory map
-instead of the process using it, i.e. those cells measured a host memory state. Only 14 of
-the 60 (all rep 0) sat in the comparable range, which is not a balanced arm, so the arm
-was re-measured rather than quoting either subset. The rows themselves are not kept here;
-the two clusters and the load times above are the whole record.
+Medians of the 60 rows per arm (seconds; stage is the measured stage, not a sum of
+phase medians):
 
-**The gap: the file does not record the worker count.** The threaded cells used 12
-workers, which is why the kernel drops 2.4x against the serial arm; the row schema has no
-`threads` field, so that number comes from the run's own record rather than from the data.
-`scripts/bench_radiance.py` now writes `threads` per row (from `HSI_RADIANCE_WORKERS` for
-the threaded arm, `numba.get_num_threads()` for the numba arms) plus `mem_available_mb`,
-`swap_free_mb` and `loadavg1` as host state, and warns when MemAvailable moves by more
-than 10 % mid-file, so the next run can be checked instead of trusted. The serial NumPy
-arms are also wider than the others (stage 7.51-8.32 s against 5.90-6.03 s) because they
-allocate a cube-sized float32 temporary plus a cube-sized bool mask, and 2 of 60 cells
-avoided that cost entirely (convert 1.18 s against the 3.2 s median) — the figure reports
-both ends.
+    implementation   load    convert   write    stage    peak stage
+    reference        3.40    1.738     1.51     6.59     6.49 GB
+    numpy-opt        3.36    1.122     1.51     6.03     5.41 GB
+    numpy-threaded   3.36    1.013     1.50     5.89     5.54 GB
+    numba            3.42    0.938     1.23     5.61     4.38 GB
+    numba-parallel   3.38    0.224     1.23     4.86     4.39 GB
 
-**Provenance incident, 2026-11-21 11:05:49 UTC.** This file and `raw/scaling.jsonl` were
-replaced in place by a process outside the session working in this worktree: a surgery
-that had split the contaminated threaded rows out into a separate file was undone, and the
-restored content (which matches `radiance-medians.json`, so it is the pre-surgery
-snapshot) put the 300 rows back. It is recorded here so the file's history is not silently
-assumed.
-
-**Independent evidence for the same arms, smaller scale.** A separate run on 2 synthetic
-256 MB cubes (30 certified cells, threaded arm at 2 workers, all five implementations
-byte-identical to the reference) gave serial 0.219 s, threaded 0.101 s. Its rows are not
-kept; the two numbers are, in `radiance-synthetic-0.25gb.why`, because that file explains
-why the small cube is not the corpus matrix.
+All five arms produced the same value fingerprint in every cell (`verify`
+reports PASS), and `raw/radiance-memory.jsonl` is the separate boundary-reset
+probe for the added-memory column. The old 300-row file this replaces was
+measured in one process; its identical 6.51 GB stage peak in every row was the
+driver's own high-water mark, not a property of the converters. It is not quoted.

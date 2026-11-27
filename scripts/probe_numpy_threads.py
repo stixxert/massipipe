@@ -1,6 +1,6 @@
 """What the threaded NumPy converter's thread pool actually does.
 
-`NumpyOptimisedThreadedRadianceConverter` hands the block loop to a
+`NumpyBlockwiseThreadedRadianceConverter` hands the block loop to a
 `ThreadPoolExecutor`. Two questions follow and neither is answered by looking at the
 code: how the work is distributed over the workers, and whether a thread pool can buy
 anything at all on top of NumPy, whose loops already release the GIL but are themselves
@@ -29,11 +29,16 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np                                          # noqa: E402
 
-import massipipe.radiance as mr                             # noqa: E402
 import massipipe.utils as mpu                               # noqa: E402
+import radiance_arms  # noqa: E402
+from radiance_arms import (  # noqa: E402
+    NUMPY_BLOCKS_PER_WORKER,
+    NumpyBlockwiseThreadedRadianceConverter,
+)
 
 
 def one_image(dataset: Path) -> tuple[Path, "np.ndarray", dict]:
@@ -54,14 +59,14 @@ def calibration_file(dataset: Path) -> Path:
 
 def probe(dataset: Path, reps: int) -> dict:
     raw, image, metadata = one_image(dataset)
-    converter = mr.NumpyOptimisedThreadedRadianceConverter(
+    converter = NumpyBlockwiseThreadedRadianceConverter(
         calibration_file(dataset))
     # Unpack the calibration pack once, outside the timed region: it is a one-off
     # cost of the dataset, not a property of the converter.
     converter.prepare_calibration_data(metadata)
 
     log: list[tuple[str, float, float]] = []
-    real = mr._np_common
+    real = radiance_arms._np_common
 
     def spy(*args, **kwargs):
         started = time.perf_counter()
@@ -70,7 +75,7 @@ def probe(dataset: Path, reps: int) -> dict:
                     time.perf_counter()))
         return out
 
-    mr._np_common = spy
+    radiance_arms._np_common = spy
     try:
         measured = []
         for rep in range(reps):
@@ -80,7 +85,7 @@ def probe(dataset: Path, reps: int) -> dict:
             wall = time.perf_counter() - started
             measured.append((wall, list(log)))
     finally:
-        mr._np_common = real
+        radiance_arms._np_common = real
 
     per_thread: dict[str, dict] = {}
     for name, began, ended in measured[-1][1]:
@@ -118,8 +123,8 @@ def probe(dataset: Path, reps: int) -> dict:
         # the code's own rule, reported rather than inferred from the block count:
         # block = max(1, lines // (workers * blocks_per_worker))
         "block_lines": max(1, image.shape[0] // (
-            converter.workers * mr._NUMPY_BLOCKS_PER_WORKER)),
-        "blocks_per_worker": mr._NUMPY_BLOCKS_PER_WORKER,
+            converter.workers * NUMPY_BLOCKS_PER_WORKER)),
+        "blocks_per_worker": NUMPY_BLOCKS_PER_WORKER,
         "reps": reps,
         "wall_s": [round(wall, 3) for wall in walls],
         "wall_median_s": round(statistics.median(walls), 3),

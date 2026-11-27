@@ -3,8 +3,6 @@ import pytest
 
 import massipipe
 from massipipe.radiance import (
-    NumpyOptimisedThreadedRadianceConverter,
-    _np_common_block,
     RadianceCalibrationDataset,
     _njit_noparallel,
     _njit_parallel,
@@ -72,43 +70,6 @@ def test_optimized_radiance_kernels_match_reference(converter, raw_dtype):
 
     np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(raw_image, original_raw_image)
-
-
-@pytest.mark.parametrize("raw_dtype", [np.uint16, np.float32])
-def test_block_and_threaded_conversion_match_reference(raw_dtype):
-    """The block loop, and the thread pool over it, must be the reference exactly.
-
-    130 lines is deliberately more than one 64-line block: a single-block case would
-    pass even if the loop wrote every block to the same place.
-    """
-    rng = np.random.default_rng(7)
-    raw_image = rng.integers(0, 4096, size=(130, 6, 5)).astype(raw_dtype)
-    original = raw_image.copy()
-    dark_frame = rng.random((1, 6, 5)).astype(np.float32)
-    rad_conv_frame = rng.random((1, 6, 5)).astype(np.float32)
-
-    expected = _np_common(raw_image, dark_frame, rad_conv_frame,
-                          set_saturated_pixels_to_zero=True, saturation_value=4095)
-    blocked = _np_common_block(raw_image, dark_frame, rad_conv_frame,
-                              set_saturated_pixels_to_zero=True,
-                              saturation_value=4095)
-    np.testing.assert_array_equal(blocked, expected)
-
-    class StubThreaded(NumpyOptimisedThreadedRadianceConverter):
-        # The conversion itself is what is under test, not the calibration file.
-        def __init__(self):
-            self.dark_frame = dark_frame
-            self.rad_conv_frame = rad_conv_frame
-            self.set_saturated_pixels_to_zero = True
-            self.saturation_value = 4095
-            self.workers = 3
-
-        def prepare_calibration_data(self, raw_image_metadata):
-            return self.dark_frame, self.rad_conv_frame
-
-    threaded = StubThreaded().convert_raw_image_to_radiance(raw_image, {})
-    np.testing.assert_array_equal(threaded, expected)
-    np.testing.assert_array_equal(raw_image, original)
 
 
 def test_radiance_converter_file_api(example_dataset_dir, rad_cal_file_path, tmp_path):

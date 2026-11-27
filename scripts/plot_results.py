@@ -78,12 +78,12 @@ FAMILY = {"numpy": "#4C78A8", "numba": "#F58518"}   # figB2: hue = implementatio
 LOSS_LIGHTEN = 0.62   # how far a span is tinted where it was not using the CPU
 
 # Row labels are what the code calls them, plus what they mean.
-# Every implementation the repository ships is a row. "numpy optimised" is a distinct
-# implementation, not the reference under another name: it zeroes negatives with
-# np.maximum(..., out=) instead of the reference's boolean-masked assignment, which
-# allocates a mask and a fancy-indexed write. That it measures 1.00x against the
-# reference at 1.03 GB per image is the result, and the flat bar is how the figure
-# says so - dropping the row would delete the finding.
+# "numpy-opt" is a separate class in the code: one preallocated float32 cube and
+# in-place arithmetic, 1.127 s against the reference's 1.251 s. It is not a
+# renamed reference. "numpy-threaded" uses the same allocation and changes only
+# the thread count, so the two rows are a controlled pair. The two-decimal labels
+# are deliberate: at one decimal adjacent rows can print the same number and look
+# like a duplicate-row bug.
 RADIANCE_ROWS = [
     ("reference", "NumPy reference"),
     ("numpy-opt", "NumPy optimised"),
@@ -144,8 +144,9 @@ def medians_radiance() -> dict[str, dict]:
             "convert_s": get("convert_s"),
             "prepare_s": get("prepare_s"),
             "write_s": get("save_s") + get("flush_s"),
-            "stage_s": get("load_s") + get("prepare_s") + get("convert_s")
-                       + get("save_s") + get("flush_s"),
+            # The measured total, not the sum of per-phase medians: the two differ
+            # by a few hundredths of a second and the table has always used this one.
+            "stage_s": get("stage_s"),
             "convert_min_s": min(row["convert_s"] for row in group),
             "convert_max_s": max(row["convert_s"] for row in group),
             "stage_min_s": min(row["stage_s"] for row in group),
@@ -317,7 +318,6 @@ TAG_LABELS = {
     "pipeline": "Pipeline",
     "quicklook": "Quicklook",
     "radiance": "Radiance",
-    "irradiance": "Irradiance",
     "radiance_rgb": "Radiance RGB imagery",
     "reflectance": "Reflectance",
     # the glint steps are spelled out in full, and the two longest names are broken
@@ -328,19 +328,6 @@ TAG_LABELS = {
     "reflectance_gc": "Glint correction reflectance",
     "reflectance_gc_rgb": "Glint correction reflectance\nRGB imagery",
     "mosaic": "Mosaic",
-}
-
-WHAT_THE_STEP_DOES = {
-    "quicklook": "reads each raw image, writes PNG previews",
-    "radiance": "raw → uint16 radiance",
-    "irradiance": "downwelling spectrum → irradiance curve",
-    "radiance_rgb": "re-reads radiance, keeps 3 of 300 bands, writes an RGB GeoTIFF",
-    "reflectance": "radiance ÷ irradiance → float32 reflectance",
-    "radiance_gc": "Hedley glint correction on the radiance product",
-    "radiance_gc_rgb": "re-reads glint-corrected radiance, keeps 3 bands",
-    "reflectance_gc": "Hedley glint correction on the reflectance product",
-    "reflectance_gc_rgb": "re-reads glint-corrected reflectance, keeps 3 bands",
-    "mosaic": "one 8-bit GeoTIFF per product",
 }
 
 
@@ -380,7 +367,10 @@ def step_rows(summaries: dict[tuple[str, ...], dict]) -> list[tuple[str, ...]]:
     # a top-level `pipeline/data_load` is a phase with no step around it: the chart
     # drops those spans itself, and they stay inside the whole-run row
     names = [path[-1] for path in summaries if len(path) == 2
-             and path[0] == "pipeline" and path[-1] not in SPAN_COLOURS]
+             and path[0] == "pipeline" and path[-1] not in SPAN_COLOURS
+             # irradiance is one-dimensional and folded into the Radiance stage;
+             # a sub-pixel row is not a stage the figure can show.
+             and path[-1] != "irradiance"]
     missing = sorted(set(names) - set(TAG_LABELS))
     if missing:
         raise SystemExit(f"steps in the log with no label: {', '.join(missing)}")
@@ -444,8 +434,8 @@ def fig1_radiance_time(data: dict[str, dict]) -> Path:
                 color=PHASE[part], edgecolor="none", label=part, zorder=3)
         left = [a + b for a, b in zip(left, values)]
     for index, (impl, _) in enumerate(RADIANCE_ROWS):
-        total = sum(data[impl][key] for key in ("load_s", "convert_s", "write_s"))
-        label(ax, total + 0.08, index, f"{total:.1f} s", bold=True)
+        total = data[impl]["stage_s"]
+        label(ax, total + 0.08, index, f"{total:.2f} s", bold=True)
     ax.set_yticks(range(len(RADIANCE_ROWS)))
     ax.set_yticklabels([text for _, text in RADIANCE_ROWS])
     ax.set_xlim(0, max(sum(data[impl][k] for k in ("load_s", "convert_s", "write_s"))
@@ -462,7 +452,7 @@ def fig1_radiance_time(data: dict[str, dict]) -> Path:
 
 
 def fig2_radiance_memory(memory: dict[str, dict]) -> Path:
-    """What the conversion adds, on top of the image the reader hands over.
+    """What the conversion allocates, on top of the image the read leaves in memory.
 
     The absolute peak of a radiance stage is set by the read — every implementation gets
     the same 2.06 GB float32 array, and `read_envi`'s second copy makes a 4.12 GB
@@ -472,7 +462,7 @@ def fig2_radiance_memory(memory: dict[str, dict]) -> Path:
     into the image it inherited (hatched) and what it allocated on top (solid, in the
     family's colour).
 
-    Drawn to the same recipe as figA2: a pale scale row for the file itself at the top
+    Drawn to the same recipe as the stage-memory figure: a pale scale row for the file itself at the top
     (so every multiple below is read against a bar and not an annotation), a dashed
     line down from that bar, and the absolute value with its multiple in a fixed column
     right of the longest bar.
@@ -481,21 +471,23 @@ def fig2_radiance_memory(memory: dict[str, dict]) -> Path:
     for impl in impls:
         assert memory[impl]["reset_ok"], f"{impl}: VmHWM was not reset, cell unusable"
 
-    cube_gb = statistics.median(memory[impl]["file_mb"] for impl in impls) / 1000.0
+    # MiB -> decimal GB, the same conversion the peaks use; dividing by 1000 here
+    # made the scale row 1.03 GB while the table said 1.08 GB.
+    cube_gb = statistics.median(memory[impl]["file_mb"] for impl in impls) * MIB_TO_GB
     totals = {impl: (memory[impl]["held_mb"] + memory[impl]["added_mb"]) * MIB_TO_GB
               for impl in impls}
     widest = max(totals.values())
-    # the multiple trails its bar (as in the memory figure of experiment A); the canvas has
+    # the multiple trails its bar (as in the legacy stage-memory figure); the canvas has
     # to reach past the longest bar for that label to fit
     xmax = max(widest * 1.13, cube_gb * 1.35)
     fig, ax = plt.subplots(figsize=(FIG_W, 3.1), layout="constrained")
 
     # Two scale rows, not one: the file's uint16 bytes, and the float32 array of the same
     # image that every reader hands the conversion (twice the bytes). Named exactly as in
-    # the memory figure of experiment A.
+    # the legacy stage-memory figure.
     ref_h = 0.34
     refs = [(-2.0, "raw image (uint16)", cube_gb),
-            (-1.0, "raw image, promoted (float32)", cube_gb * 2.0)]
+            (-1.0, "raw image, cast to float32", cube_gb * 2.0)]
     for ref_y, _label, size in refs:
         ax.barh(ref_y, size, height=ref_h, color=REFERENCE, edgecolor=INK,
                 linewidth=0.5, zorder=3)
@@ -516,7 +508,7 @@ def fig2_radiance_memory(memory: dict[str, dict]) -> Path:
         ax.barh(index, added, left=held, height=BAR, color=FAMILY[family],
                 edgecolor="none", zorder=3)
         total = held + added
-        # same convention as the memory figure of experiment A: the measured rows carry the
+        # same convention as the legacy stage-memory figure: the measured rows carry the
         # multiple, because their size is the bar read against the axis
         ax.annotate(f"{total / cube_gb:.1f}x", xy=(total, index), xytext=(4, 0),
                     textcoords="offset points", va="center_baseline",
@@ -539,9 +531,9 @@ def fig2_radiance_memory(memory: dict[str, dict]) -> Path:
 
     held_gb = statistics.median(memory[impl]["held_mb"] for impl in impls) * MIB_TO_GB
     handles = [Patch(facecolor=FAMILY["numpy"], edgecolor="none",
-                     label="what the conversion adds"),
+                     label="conversion allocates"),
                Patch(facecolor="none", edgecolor=INK, linewidth=0.9, hatch="////",
-                     label="what the read handed over")]
+                     label="read input (already held)")]
     ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.01),
               frameon=False, ncol=2, fontsize=7.2, handlelength=1.2,
               borderaxespad=0.0, columnspacing=1.0, handletextpad=0.4)
@@ -558,76 +550,134 @@ def _lighten(colour: str, amount: float) -> tuple[float, float, float]:
             blue + (1 - blue) * amount)
 
 
-def fig3_pipeline_time(summaries: dict[tuple[str, ...], dict]) -> Path:
-    """The pipeline chart, drawn by scripts/visualise_benchmark.py.
+def _phase_bar(ax, summaries, children, tags, y, bar_height, wall_offset,
+               cpu_offset):
+    """Draw one wall/CPU pair as stacked load, compute, save, other, I/O-loss bars."""
+    import visualise_benchmark as vb
 
-    That script is the project's own way of showing wall and CPU time per step: wall
-    bar above, CPU bar below, load / compute / save segments plus a remainder, and the
-    part of a block with no CPU time shaded as relative loss. It is used here, not
-    reimplemented, so the report's figure and the repository's tool cannot drift
-    apart - the only things passed in are the median summaries, the printed width and
-    the names the report uses.
+    wall_segments = vb._category_segments(summaries, children, tags,
+                                          "wall_time_ns", "total")
+    cpu_segments = dict(vb._category_segments(summaries, children, tags,
+                                              "cpu_time_ns", "total"))
+    left = 0.0
+    for span, wall_time in wall_segments:
+        color = vb.SPAN_COLORS.get(span, vb.REMAINDER_COLOR)
+        ax.barh(y + wall_offset, wall_time, left=left, height=bar_height,
+                color=color, edgecolor=color, linewidth=0.5, zorder=3)
+        cpu_time = min(cpu_segments.get(span, 0.0), wall_time)
+        if cpu_time > 0.0:
+            ax.barh(y + cpu_offset, cpu_time, left=left, height=bar_height,
+                    color=color, edgecolor=color, linewidth=0.5, zorder=3)
+        loss = wall_time - cpu_time
+        if loss > 0.0:
+            ax.barh(y + cpu_offset, loss, left=left + cpu_time,
+                    height=bar_height, color=vb._lighten(color, vb.LOSS_LIGHTEN),
+                    edgecolor=color, linewidth=0.4, zorder=3)
+        left += wall_time
+
+
+def fig3_pipeline_time(summaries: dict[tuple[str, ...], dict],
+                       stages: dict[str, dict]) -> Path:
+    """The whole run and its stages on one scale, separated by a gap and a rule.
+
+    The pipeline bar is the only place the run's load / compute / save split appears,
+    so it has to stay. It is not a stage, though, so it sits above the stage rows with
+    a blank row and a divider between them; both are drawn on the same x scale, which
+    is what makes the comparison honest.
     """
     import visualise_benchmark as vb
 
     rows_ = step_rows(summaries)
-    labels = {("pipeline",): TAG_LABELS["pipeline"]}
-    for path in summaries:
-        if len(path) == 2 and path[0] == "pipeline" and path[1] in TAG_LABELS:
-            labels[path] = TAG_LABELS[path[1]]
+    stage_rows = [tags for tags in rows_[1:]
+                  if not (len(tags) == 2 and tags[-1] in vb.SPAN_TAGS)]
+    stage_rows = vb._chronological_rows(stage_rows, vb.first_start_ns(RUN_LOGS))
+    labels = {tags: TAG_LABELS[tags[1]] for tags in stage_rows
+              if len(tags) == 2 and tags[1] in TAG_LABELS}
+    children = vb._tag_children(summaries)
+    whole_wall = summaries[("pipeline",)]["wall_time_ns_total"] / 1e9
+    whole_cpu = summaries[("pipeline",)]["cpu_time_ns_total"] / 1e9
     path = FIGURES / "figC1-pipeline-time.svg"
-    # print sizes: the chart is authored at 5 in wide, so the tool's default type
-    # would read at about twice its size on the page
-    with plt.rc_context({"font.size": 8.0, "axes.titlesize": 7.5,
+    xmax = max(whole_wall, whole_cpu) * 1.25
+    with plt.rc_context({"font.size": 8.0, "axes.titlesize": 8.0,
                          "axes.labelsize": 8.0, "xtick.labelsize": 7.5,
-                         "ytick.labelsize": 8.0, "figure.titlesize": 9.0,
-                         "legend.fontsize": 7.5}):
-        vb.plot_profiles(
-            [("median of three runs", summaries)],
-            path,
-            top=0,
-            statistic="total",
-            start_order=vb.first_start_ns(RUN_LOGS),
-            width=FIG_W,
-            height=0.40 * len(rows_) + 1.35,
-            row_labels=labels,
-            bar_labels=("wall time", "CPU time"),
-            legend_title="each step: wall time on top, CPU time below",
-            tight_bounding=False,
-            # no title at all: the two bars are named next to the first row, the
-            # shading is named by the legend, and naming the figure is the LaTeX
-            # caption's job - a title inside the image would say it twice
-            title=("", ""),
-            xlabel="seconds",
-            bottom_pad=0.055,
-        )
+                         "ytick.labelsize": 8.0}):
+        fig, ax = plt.subplots(figsize=(FIG_W, 4.0))
+        fig.subplots_adjust(left=0.34, right=0.98, top=0.82, bottom=0.12)
+        ax.set_xlim(0, xmax)
+        ax.grid(axis="x", alpha=GRID_ALPHA)
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+        ax.tick_params(axis="y", length=0)
+
+        # Pipeline row, then a normal row gap, then the stages. One x scale for all.
+        _phase_bar(ax, summaries, children, ("pipeline",), 0.0, 0.30, -0.20, 0.20)
+        stage_y = [0.9 + index for index in range(len(stage_rows))]
+        for y, tags in zip(stage_y, stage_rows):
+            _phase_bar(ax, summaries, children, tags, y, 0.34, -0.18, 0.18)
+        ax.axhline(0.50, color=DIVIDER, linewidth=0.8, zorder=2)
+        # One label column after the longer bar: the bars differ in length, so
+        # labelling each bar at its own end would shift CPU time to the right.
+        label_x = max(whole_wall, whole_cpu) + 4
+        ax.text(label_x, -0.20, "wall time", ha="left", va="center",
+                fontsize=7.5, color=MUTED)
+        ax.text(label_x, 0.20, "CPU time", ha="left", va="center",
+                fontsize=7.5, color=MUTED)
+        ax.set_yticks([0.0] + stage_y)
+        ax.set_yticklabels(["Pipeline"] + [labels[tags] for tags in stage_rows])
+        ax.set_ylim(stage_y[-1] + 0.5, -0.5)
+        ax.set_xlabel("seconds")
+
+        handles = [
+            Patch(facecolor=vb.SPAN_COLORS[span], edgecolor=vb.SPAN_COLORS[span],
+                  label=vb.SPAN_LABELS[span])
+            for span in vb.SPAN_TAGS
+        ]
+        handles.append(Patch(facecolor=vb.REMAINDER_COLOR,
+                             edgecolor=vb.REMAINDER_COLOR, label="other"))
+        handles.append(Patch(facecolor=vb._lighten(vb.REMAINDER_COLOR,
+                                                   vb.LOSS_LIGHTEN),
+                             edgecolor=vb.REMAINDER_COLOR, label="I/O wait"))
+        ax.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 1.01),
+                  ncol=5, frameon=False, fontsize=7.2, columnspacing=1.0,
+                  handlelength=1.2, handletextpad=0.4, borderaxespad=0.0)
+        fig.savefig(path, format="svg")
+        plt.close(fig)
     return path
 
 
 def fig5_pipeline_memory(stages: dict[str, dict]) -> Path:
-    """Peak resident memory per step, under the same names as the time figure.
-
-    The rows are the time figure's rows: the run first, then its steps in pipeline
-    order, named as the code tags them. A step with no bracket of its own has no
-    peak, so `Irradiance` (inside `Radiance`) is absent rather than drawn as zero.
-    The run's own bar is the highest of its steps, and that is exact rather than
-    approximate: the high-water mark is reset at every step boundary, so no step can
-    exceed it and nothing outside the steps allocates.
-    """
+    """Peak resident memory per step, with the run peak marked on reflectance."""
     peaks = [stages[stage]["peak_mb"] * MIB_TO_GB for stage, *_ in STAGE_ROWS]
-    rows = [(TAG_LABELS["pipeline"], max(peaks))] + [
-        (text, value) for (_, text, *_), value in zip(STAGE_ROWS, peaks)]
-    fig, ax = frame(len(rows), 2.85)
+    rows = [(text, value) for (_, text, *_), value in zip(STAGE_ROWS, peaks)]
     values = [value for _, value in rows]
-    ax.barh(range(len(rows)), values, height=BAR, color=NEUTRAL,
+    run_peak = max(values)
+    path = FIGURES / "figC2-pipeline-memory.svg"
+    fig, ax = plt.subplots(figsize=(FIG_W, 2.85))
+    fig.subplots_adjust(left=0.34, right=0.98, top=0.92, bottom=0.16)
+    ax.grid(axis="x", alpha=GRID_ALPHA)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.tick_params(axis="y", length=0)
+
+    peak_index = values.index(run_peak)
+    colours = [NEUTRAL] * len(values)
+    colours[peak_index] = INK
+    ax.barh(range(len(rows)), values, height=BAR, color=colours,
             edgecolor="none", zorder=3)
     for index, value in enumerate(values):
-        label(ax, value + max(values) * 0.02, index, f"{value:.1f} GB", bold=True)
+        label(ax, value + value * 0.02, index, f"{value:.1f} GB", bold=True)
     ax.set_yticks(range(len(rows)))
     ax.set_yticklabels([text for text, _ in rows])
-    ax.set_xlim(0, max(values) * 1.2)
+    # Emphasise the run peak with weight and ink, not with a label inside the bar.
+    for index, text in enumerate(ax.get_yticklabels()):
+        text.set_color(INK if index == peak_index else MUTED)
+        if index == peak_index:
+            text.set_fontweight("bold")
+    ax.set_ylim(len(rows) - 0.5, -0.5)
+    ax.set_xlim(0, max(values) * 1.22)
     ax.set_xlabel("peak resident memory (GB)")
-    path = FIGURES / "figC2-pipeline-memory.svg"
     fig.savefig(path, format="svg")
     plt.close(fig)
     return path
@@ -650,7 +700,7 @@ def main() -> int:
     (ROOT / "raw" / "radiance-memory-medians.json").write_text(
         json.dumps(memory, indent=2) + "\n")
     for path in (fig1_radiance_time(radiance), fig2_radiance_memory(memory),
-                 fig3_pipeline_time(tag_summaries()), fig5_pipeline_memory(stages)):
+                 fig3_pipeline_time(tag_summaries(), stages), fig5_pipeline_memory(stages)):
         print(f"wrote {path.relative_to(ROOT)}  ({path.stat().st_size:,} bytes)")
     return 0
 

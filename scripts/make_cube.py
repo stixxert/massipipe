@@ -27,17 +27,18 @@ DTYPES = {"f4": (np.float32, 4), "u2": (np.uint16, 12)}
 BLOCK = 64
 
 
-def header(lines: int, samples: int, bands: int, envi_type: int) -> str:
+def header(lines: int, samples: int, bands: int, envi_type: int,
+           interleave: str = "bip") -> str:
     wavelengths = ", ".join(f"{390.86 + 2.01 * b:.2f}" for b in range(bands))
     return (f"ENVI\n"
-            f"description = {{synthetic cube, {lines} lines}}\n"
+            f"description = {{synthetic cube, {lines} lines, {interleave}}}\n"
             f"samples = {samples}\n"
             f"lines   = {lines}\n"
             f"bands   = {bands}\n"
             f"header offset = 0\n"
             f"file type = ENVI Standard\n"
             f"data type = {envi_type}\n"
-            f"interleave = bip\n"
+            f"interleave = {interleave}\n"
             f"byte order = 0\n"
             f"wavelength units = Nanometers\n"
             f"wavelength = {{{wavelengths}}}\n")
@@ -50,6 +51,11 @@ def main() -> int:
     parser.add_argument("--samples", type=int, default=SAMPLE)
     parser.add_argument("--bands", type=int, default=BAND)
     parser.add_argument("--dtype", choices=sorted(DTYPES), default="f4")
+    # The stage benchmark's cube is a .bil one - the raw camera's own order - and the
+    # interleave experiment needs one per layout. On a .bil file a map gives back a
+    # transposed view and a whole-cube reader pays a permutation, so the two are not
+    # interchangeable; without this flag neither could be regenerated.
+    parser.add_argument("--interleave", choices=("bip", "bil", "bsq"), default="bip")
     parser.add_argument("--seed", type=int, default=20260101)
     args = parser.parse_args()
 
@@ -71,11 +77,28 @@ def main() -> int:
             n = min(BLOCK, args.lines - y)
             noise = rng.random((n, args.samples, args.bands), dtype=np.float32)
             block = (line_ramp[y:y + n] * track * envelope * 3000.0) + noise * 40.0
-            fh.write(block.astype(dtype, copy=False).tobytes())
+            block = block.astype(dtype, copy=False)
+            # One block at a time in on-disk order: (lines, samples, bands) for
+            # bip, (lines, bands, samples) for bil, which is the camera's own
+            # layout. BSQ is band-major, so a line block cannot be written
+            # sequentially: write each band's slice at its own offset. The random
+            # stream is still consumed in line order, so all three files hold the
+            # same logical cube.
+            if args.interleave == "bil":
+                fh.write(block.transpose(0, 2, 1).tobytes())
+            elif args.interleave == "bsq":
+                itemsize = np.dtype(dtype).itemsize
+                for band in range(args.bands):
+                    offset = (band * args.lines + y) * args.samples * itemsize
+                    fh.seek(offset)
+                    fh.write(block[:, :, band].tobytes())
+            else:
+                fh.write(block.tobytes())
     with open(args.out + ".hdr", "w") as fh:
-        fh.write(header(args.lines, args.samples, args.bands, envi_type))
+        fh.write(header(args.lines, args.samples, args.bands, envi_type,
+                        args.interleave))
     print(f"wrote {args.out}: {expected:,.0f} bytes, "
-          f"{args.lines}x{args.samples}x{args.bands} {args.dtype} bip")
+          f"{args.lines}x{args.samples}x{args.bands} {args.dtype} {args.interleave}")
     return 0
 
 

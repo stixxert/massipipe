@@ -12,11 +12,11 @@
  "blocks_per_worker": 4,
  "reps": 3,
  "wall_s": [
-  1.687,
-  1.671,
-  1.656
+  1.514,
+  1.506,
+  1.498
  ],
- "wall_median_s": 1.671,
+ "wall_median_s": 1.506,
  "threads_used": 12,
  "blocks_per_thread": {
   "min": 4,
@@ -24,121 +24,121 @@
   "median": 4.0
  },
  "busy_per_thread_s": {
-  "min": 0.837,
-  "max": 1.065,
-  "median": 0.99,
-  "sum": 11.777
+  "min": 0.746,
+  "max": 0.895,
+  "median": 0.835,
+  "sum": 9.963
  },
- "concurrency": 7.05,
- "concurrency_of_workers": 0.587,
+ "concurrency": 6.62,
+ "concurrency_of_workers": 0.551,
  "threads": [
   {
-   "thread": "ThreadPoolExecutor-2_2",
+   "thread": "worker 4",
    "blocks": 4,
-   "busy_s": 1.065,
-   "span_s": 1.441,
-   "busy_share_of_span": 0.739,
-   "start_s": 0.007,
-   "end_s": 1.449
-  },
-  {
-   "thread": "ThreadPoolExecutor-2_1",
-   "blocks": 4,
-   "busy_s": 1.047,
-   "span_s": 1.468,
-   "busy_share_of_span": 0.713,
+   "busy_s": 0.895,
+   "span_s": 1.32,
+   "busy_share_of_span": 0.678,
    "start_s": 0.0,
-   "end_s": 1.468
+   "end_s": 1.32
   },
   {
-   "thread": "ThreadPoolExecutor-2_4",
+   "thread": "worker 0",
    "blocks": 4,
-   "busy_s": 1.031,
-   "span_s": 1.447,
-   "busy_share_of_span": 0.713,
-   "start_s": 0.063,
-   "end_s": 1.51
+   "busy_s": 0.876,
+   "span_s": 1.251,
+   "busy_share_of_span": 0.7,
+   "start_s": 0.01,
+   "end_s": 1.261
   },
   {
-   "thread": "ThreadPoolExecutor-2_10",
+   "thread": "worker 9",
    "blocks": 4,
-   "busy_s": 1.028,
-   "span_s": 1.429,
-   "busy_share_of_span": 0.719,
-   "start_s": 0.078,
-   "end_s": 1.507
+   "busy_s": 0.871,
+   "span_s": 1.363,
+   "busy_share_of_span": 0.639,
+   "start_s": 0.04,
+   "end_s": 1.403
   },
   {
-   "thread": "ThreadPoolExecutor-2_8",
+   "thread": "worker 1",
    "blocks": 4,
-   "busy_s": 1.012,
-   "span_s": 1.538,
-   "busy_share_of_span": 0.658,
+   "busy_s": 0.851,
+   "span_s": 1.398,
+   "busy_share_of_span": 0.608,
    "start_s": 0.011,
-   "end_s": 1.549
+   "end_s": 1.41
   },
   {
-   "thread": "ThreadPoolExecutor-2_3",
-   "blocks": 4,
-   "busy_s": 1.009,
-   "span_s": 1.389,
-   "busy_share_of_span": 0.726,
-   "start_s": 0.028,
-   "end_s": 1.417
-  },
-  {
-   "thread": "ThreadPoolExecutor-2_5",
+   "thread": "worker 7",
    "blocks": 5,
-   "busy_s": 0.971,
-   "span_s": 1.569,
-   "busy_share_of_span": 0.619,
-   "start_s": 0.006,
-   "end_s": 1.575
+   "busy_s": 0.85,
+   "span_s": 1.362,
+   "busy_share_of_span": 0.624,
+   "start_s": 0.019,
+   "end_s": 1.381
   },
   {
-   "thread": "ThreadPoolExecutor-2_11",
+   "thread": "worker 10",
    "blocks": 4,
-   "busy_s": 0.963,
-   "span_s": 1.399,
-   "busy_share_of_span": 0.688,
-   "start_s": 0.112,
-   "end_s": 1.511
+   "busy_s": 0.848,
+   "span_s": 1.231,
+   "busy_share_of_span": 0.689,
+   "start_s": 0.099,
+   "end_s": 1.33
   },
   {
-   "thread": "ThreadPoolExecutor-2_0",
+   "thread": "worker 8",
    "blocks": 4,
-   "busy_s": 0.957,
-   "span_s": 1.42,
-   "busy_share_of_span": 0.674,
-   "start_s": 0.012,
-   "end_s": 1.431
+   "busy_s": 0.823,
+   "span_s": 1.218,
+   "busy_share_of_span": 0.676,
+   "start_s": 0.031,
+   "end_s": 1.248
   },
   {
-   "thread": "ThreadPoolExecutor-2_7",
+   "thread": "worker 6",
    "blocks": 4,
-   "busy_s": 0.952,
-   "span_s": 1.501,
-   "busy_share_of_span": 0.634,
-   "start_s": 0.054,
-   "end_s": 1.554
-  },
-  {
-   "thread": "ThreadPoolExecutor-2_6",
-   "blocks": 4,
-   "busy_s": 0.905,
-   "span_s": 1.359,
-   "busy_share_of_span": 0.666,
-   "start_s": 0.02,
-   "end_s": 1.379
-  },
-  {
-   "thread": "ThreadPoolExecutor-2_9",
-   "blocks": 4,
-   "busy_s": 0.837,
-   "span_s": 1.406,
+   "busy_s": 0.822,
+   "span_s": 1.382,
    "busy_share_of_span": 0.595,
-   "start_s": 0.157,
-   "end_s": 1.563
+   "start_s": 0.012,
+   "end_s": 1.394
+  },
+  {
+   "thread": "worker 2",
+   "blocks": 4,
+   "busy_s": 0.794,
+   "span_s": 1.276,
+   "busy_share_of_span": 0.622,
+   "start_s": 0.01,
+   "end_s": 1.287
+  },
+  {
+   "thread": "worker 5",
+   "blocks": 4,
+   "busy_s": 0.794,
+   "span_s": 1.178,
+   "busy_share_of_span": 0.674,
+   "start_s": 0.011,
+   "end_s": 1.19
+  },
+  {
+   "thread": "worker 3",
+   "blocks": 4,
+   "busy_s": 0.793,
+   "span_s": 1.371,
+   "busy_share_of_span": 0.578,
+   "start_s": 0.006,
+   "end_s": 1.377
+  },
+  {
+   "thread": "worker 11",
+   "blocks": 4,
+   "busy_s": 0.746,
+   "span_s": 1.246,
+   "busy_share_of_span": 0.599,
+   "start_s": 0.149,
+   "end_s": 1.395
   }
  ]
 }

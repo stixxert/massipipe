@@ -14,6 +14,10 @@ LAST=${3:-3}
 # The interpreter that has massipipe's dependencies (numpy, spectral, rasterio, numba,
 # pyproj, pyresample). Any venv will do; it defaults to the one on PATH.
 PYTHON=${4:-python3}
+# The measured product set: one glint-corrected radiance chain, not every
+# reflectance product. run_all exports this too, but a standalone C run must
+# measure the same pipeline.
+export HSI_SKIP_PRODUCTS=${HSI_SKIP_PRODUCTS:-"radiance_gc_rgb reflectance_gc reflectance_gc_rgb"}
 cd "$(dirname "$0")/.."
 # massipipe is imported from this checkout, not installed: say so here rather than
 # relying on whoever started the batch to have exported it.

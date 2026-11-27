@@ -31,7 +31,7 @@ datasets stay comparable.
 Usage
     python bench_memory_budget.py setup                      # once, needs sudo
     python bench_memory_budget.py cell memmap 2.0 hot 1      # one cell, prints JSON
-    python bench_memory_budget.py run 3                      # driver, 3 reps
+    python bench_memory_budget.py run 3                      # driver, exactly 3 reps
     python bench_memory_budget.py run 3 --load 8             # + CPU-contention arm
 
     HSI_DATA=~/hsibench-data   (the cube lives in max_f32_bip)
@@ -219,7 +219,9 @@ def cell(config, budget_x, cache, rep, load_cores=0):
                       round(st.get("anon", 0) / 2**20, 1),
                       round(st.get("file_mapped", 0) / 2**20, 1),
                       round(st.get("file", 0) / 2**20, 1),
-                      round(st.get("workingset_refault_file", 0) * 4096 / 2**20, 1)))
+                      # cgroup v2 memory.stat reports bytes, not pages; a 4096
+                      # factor here would overstate every refault 4096-fold.
+                      round(st.get("workingset_refault_file", 0) / 2**20, 1)))
         time.sleep(POLL_S)
 
     out, err = child.communicate()
@@ -302,10 +304,10 @@ def _rmdir(cg):
 # --------------------------------------------------------------------------- #
 def run(reps, load_cores, configs, budgets, cache):
     cells = [(c, b) for c in configs for b in budgets]
-    print(f"{len(cells) * (reps + 1)} cells: {len(cells)} combinations x "
-          f"({reps} reps + 1 warm-up), order rotated per rep")
+    print(f"{len(cells) * reps} cells: {len(cells)} combinations x "
+          f"{reps} reps, order rotated per rep")
     with open(OUT, "a") as f:
-        for rep in range(reps + 1):
+        for rep in range(reps):
             order = cells[rep % len(cells):] + cells[:rep % len(cells)]
             for i, (config, budget) in enumerate(order):
                 procs = _start_load(load_cores) if load_cores else None

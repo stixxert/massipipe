@@ -1,10 +1,10 @@
 """How far the threaded NumPy converter can be squeezed, and where it stops.
 
-`NumpyOptimisedThreadedRadianceConverter` has exactly two knobs that matter:
+`NumpyBlockwiseThreadedRadianceConverter` has exactly two knobs that matter:
 
 * `workers` — the size of the thread pool (`os.cpu_count()` by default), and
 * the block rule, `block = lines // (workers * blocks_per_worker)`, whose second
-  factor is the module constant `_NUMPY_BLOCKS_PER_WORKER` (4 as shipped).
+  factor is the module constant `NUMPY_BLOCKS_PER_WORKER` (4 as shipped).
 
 Fewer, larger tasks mean less hand-off and a worse tail; more, smaller tasks mean a
 better tail and more hand-off. This sweep measures that trade on one image and adds
@@ -33,7 +33,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
 
+import radiance_arms  # noqa: E402
 # (workers, blocks per worker). 12 is the core count of the measurement machine, so
 # the granularity series holds the pool at full width and the pool series holds the
 # task list fine.
@@ -64,8 +66,8 @@ def cell(kind: str, workers: int, blocks_per_worker: int, dataset: Path) -> dict
     if kind == "numpy threaded":
         # The block rule is read from the module at call time, so setting the
         # constant here changes the task list without touching shipped code.
-        mr._NUMPY_BLOCKS_PER_WORKER = blocks_per_worker
-        converter = mr.NumpyOptimisedThreadedRadianceConverter(
+        radiance_arms.NUMPY_BLOCKS_PER_WORKER = blocks_per_worker
+        converter = radiance_arms.NumpyBlockwiseThreadedRadianceConverter(
             calibration, workers=workers)
     elif kind == "numba":
         converter = mr.NumbaOptimisedRadianceConverter(calibration)

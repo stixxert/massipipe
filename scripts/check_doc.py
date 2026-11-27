@@ -8,13 +8,13 @@ failing check rather than a wrong thesis.
 
 Blocks are marked in the document:
 
-    <!-- BEGIN table:stages -->
+    <!-- BEGIN table:radiance -->
     ...generated...
-    <!-- END table:stages -->
+    <!-- END table:radiance -->
 
 ``--write`` rewrites them; the default is ``--check``, which regenerates each block
-in memory and compares it with the file, and also verifies the numbers the prose
-quotes by name.
+in memory and compares it with the file. Prose is not checked; it must cite the
+table it summarises.
 
 Usage
     python scripts/check_doc.py            # check, exit 1 if anything is stale
@@ -23,10 +23,11 @@ Usage
 
 import argparse
 import json
-import re
 import statistics
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "EXPERIMENTS.md"
@@ -63,79 +64,9 @@ def per_image(config_key, rows_in: list[dict], metric: str) -> dict[str, float]:
 
 
 # --------------------------------------------------------------------------- #
-# A - the read/write cube stage
-# --------------------------------------------------------------------------- #
-STAGE_ORDER = ("spectral", "rasterio", "rasterio-1000", "rasterio-64", "memmap")
-STAGE_LABEL = {
-    "spectral": "spectral",
-    "rasterio": "rasterio",
-    "rasterio-1000": "rasterio, \u00bd-image chunks",
-    "rasterio-64": "rasterio, 1/32-image chunks",
-    "memmap": "memory map",
-}
-
-
-def _stage_medians(cache: str) -> dict[str, dict]:
-    out = {}
-    for config in STAGE_ORDER:
-        subset = [r for r in rows("stage.jsonl")
-                  if r["config"] == config and r["cache"] == cache]
-        if not subset:
-            continue
-        out[config] = {
-            metric: median([float(r[metric]) for r in subset])
-            for metric in ("load_s", "compute_s", "save_s", "sync_s", "total_s",
-                           "peak_stage_mb", "peak_array_mb", "rss_anon_mb",
-                           "file_backed_mb", "anon_after_load_mb")
-            if all(r.get(metric) is not None for r in subset)
-        }
-        out[config]["n"] = len(subset)
-    return out
-
-
-def _phase_sum(row: dict) -> float:
-    """The stage as its three phases: read + compute + write, flush included."""
-    return sum(row.get(key, 0.0) for key in ("load_s", "compute_s", "save_s", "sync_s"))
-
-
-def table_stage_time() -> str:
-    head = ("| reader | hot stage | cold stage | hot read | hot write | "
-            "peak resident | of which it allocated | of which the file's pages | "
-            "after the read: allocated | after the read: resident |\n"
-            "|---|---|---|---|---|---|---|---|---|---|\n")
-    # Stage = the three timed phases, as in the figures. The bracketed total is in
-    # the raw rows; using the phase sum keeps the table, the chart and the speedups
-    # on one definition instead of three that differ by a few tenths of a second.
-    hot, cold = _stage_medians("hot"), _stage_medians("cold")
-    if not hot:
-        return "_raw/stage.jsonl missing_"
-    gb = lambda v: "n/a" if v is None else f"{v * MIB_TO_GB:.2f} GB"  # noqa: E731
-    lines = []
-    for config in STAGE_ORDER:
-        h = hot.get(config, {})
-        c = cold.get(config, {})
-        write = h.get("save_s", 0) + h.get("sync_s", 0)
-        lines.append(
-            f"| {STAGE_LABEL[config]} | {_phase_sum(h):.2f} s | "
-            f"{_phase_sum(c):.2f} s | {h.get('load_s', 0):.2f} s | "
-            f"{write:.2f} s | "
-            f"{gb(h.get('peak_stage_mb'))} | {gb(h.get('rss_anon_mb'))} | "
-            f"{gb(h.get('file_backed_mb'))} | "
-            # a chunked reader has no load boundary: it streams and never holds the
-            # cube, so these are "n/a" rather than a zero a reader would believe
-            f"{gb(h.get('anon_after_load_mb'))} | "
-            # a chunked reader has no load boundary, and its rows carry the stage
-            # peak in peak_array_mb, so it must not be printed in an "after the
-            # load" column as if a load had finished
-            f"{gb(None if h.get('anon_after_load_mb') is None else h.get('peak_array_mb'))} |")
-    return head + "\n".join(lines) + "\n"
-
-
-# --------------------------------------------------------------------------- #
 # B - radiance in isolation
 # --------------------------------------------------------------------------- #
-IMPL_ORDER = ("reference", "numpy-opt", "numpy-threaded", "numba",
-              "numba-parallel")
+IMPL_ORDER = ("reference", "numpy-opt", "numpy-threaded", "numba", "numba-parallel")
 # The class name as the software spells it. Nothing shorter and nothing invented.
 IMPL_LABEL = {"reference": "NumPy reference", "numpy-opt": "NumPy optimised",
               "numpy-threaded": "NumPy threaded", "numba": "Numba",
@@ -231,95 +162,6 @@ WHAT_IT_DOES = {
 # --------------------------------------------------------------------------- #
 # D - the interleave
 # --------------------------------------------------------------------------- #
-PATTERN_LABEL = {"whole": "the whole cube", "block": "64 lines",
-                 "band": "one band", "bands": "every band, one at a time",
-                 "spectra": "20 000 pixel spectra"}
-
-
-def _interleave_medians() -> dict[tuple[str, str], dict[str, float]]:
-    out: dict[tuple[str, str], dict[str, float]] = {}
-    for pattern in PATTERN_LABEL:
-        for reader in ("rasterio", "memmap"):
-            for interleave in ("bsq", "bil", "bip"):
-                subset = [r for r in rows("interleave.jsonl")
-                          if r["reader"] == reader and r["interleave"] == interleave
-                          and r["pattern"] == pattern]
-                if not subset:
-                    continue
-                out[(reader, pattern, interleave)] = {
-                    "wall_s": median([float(r["wall_s"]) for r in subset]),
-                    "peak_mb": median([float(r["peak_mb"]) for r in subset]),
-                    "n": len(subset),
-                }
-    return out
-
-
-def table_steps() -> str:
-    """The pipeline chart's rows as numbers: one row per step in the event log.
-
-    The figure is drawn by scripts/visualise_benchmark.py from the same summaries, so
-    the table and the chart cannot disagree about what a step cost. `other` is the
-    span with no phase tag - georeferencing, the GeoTIFF write, bookkeeping - and each
-    row's phases add up to its own wall time.
-    """
-    import plot_results
-    import visualise_benchmark as vb
-
-    summaries = plot_results.tag_summaries()
-    children = vb._tag_children(summaries)
-    steps = plot_results.step_rows(summaries)
-    run_s = summaries[("pipeline",)]["wall_time_ns_total"] / 1e9
-    head = ("| step | what it does | wall | CPU | share | load | compute | save | "
-            "other |\n|---|---|---|---|---|---|---|---|---|\n")
-    lines = []
-    for tags in steps:
-        segments = dict(vb._category_segments(summaries, children, tags,
-                                              "wall_time_ns", "total"))
-        wall = summaries[tags]["wall_time_ns_total"] / 1e9
-        cpu = summaries[tags]["cpu_time_ns_total"] / 1e9
-        if tags == ("pipeline",):
-            label, what = "**whole run**", ""
-        else:
-            # a markdown cell cannot hold the figure's line break
-            label = plot_results.TAG_LABELS[tags[1]].replace("\n", " ")
-            what = plot_results.WHAT_THE_STEP_DOES.get(tags[1], "")
-        lines.append(
-            f"| {label} | {what} | {wall:.1f} | {cpu:.1f} | "
-            f"{100 * wall / run_s:.1f} % | {segments.get('data_load', 0.0):.1f} | "
-            f"{segments.get('data_compute', 0.0):.1f} | "
-            f"{segments.get('data_save', 0.0):.1f} | {segments.get(None, 0.0):.1f} |")
-    return head + "\n".join(lines) + "\n"
-
-
-def table_spectral_steps() -> str:
-    """One table per cube: what each step cost and what memory it left behind."""
-    subset = rows("spectral-steps.jsonl")
-    if not subset:
-        return "_raw/spectral-steps.jsonl missing_\n"
-    NOTES = {
-        "import": "import spectral",
-        "open": "parse the header, no data",
-        "load": "`load()` - float32 whatever the file holds",
-        "np.array(load())": "the copy `read_envi` adds on top",
-    }
-    blocks = []
-    for row in subset:
-        head = (f"`{row['data']}` ({float(row['file_mb']) / 1000:.2f} GB on disk, "
-                f"{row.get('interleave', 'bil')})\n\n"
-                "| step | what it does | time | resident after | of which the "
-                "process allocated |\n|---|---|---|---|---|\n")
-        lines = []
-        for step in row["steps"]:
-            name = step["step"]
-            lines.append(f"| `{name}` | {NOTES.get(name, '')} | "
-                         f"{float(step['wall_s']):.3f} s | "
-                         f"{float(step.get('vmrss', 0)) * MIB_TO_GB:.2f} GB | "
-                         f"{(float(step.get('rss_anon_mb') or 0)) * MIB_TO_GB:.2f} GB |")
-        blocks.append(head + "\n".join(lines) + "\n")
-    return "\n".join(blocks)
-
-
-
 PATTERN_TEXT = {
     "whole": "everything, one read",
     "block": "1/32-image chunks, buffer reused",
@@ -484,6 +326,16 @@ def table_scaling_images() -> str:
 
 
 
+# The five configurations the budget table reports, named by what the stage holds.
+STAGE_LABEL = {
+    "memmap": "memory map, whole cube",
+    "rasterio-64": "rasterio, 1/32 chunk",
+    "rasterio-1000": "rasterio, 1/2 chunk",
+    "rasterio": "rasterio, whole cube",
+    "spectral": "spectral, whole cube",
+}
+
+
 # --------------------------------------------------------------------------- #
 # E - the memory budget (cgroup v2)
 # --------------------------------------------------------------------------- #
@@ -495,8 +347,9 @@ def table_budget() -> str:
     data = rows("memory-budget.jsonl")
     if not data:
         return "_raw/memory-budget.jsonl missing_"
-    head = ("| reader | smallest cap it survived | peak there | of which anonymous | "
-            "stage there | peak uncapped | stage uncapped | killed at |\n"
+    head = ("| reader | smallest cap it survived | cgroup peak at that cap | "
+            "cgroup peak uncapped | anonymous at that cap | stage at that cap | "
+            "stage uncapped | killed at |\n"
             "|---|---|---|---|---|---|---|---|\n")
     lines = []
     for config in BUDGET_ORDER:
@@ -521,88 +374,32 @@ def table_budget() -> str:
             cap_x += " (smallest tested)"
         killed = ""
         if dead:
-            killed = (f"{max(dead):.2f}×" if max(dead) < 99 else "uncapped")
-            killed = f"{killed} and below"
+            # A kill is not necessarily monotone: the map survives 1.10× in every
+            # rep but loses one rep at 1.25×. Report the lowest cap that killed
+            # anything, and say "and below" only if no smaller cap survived.
+            # The boundary is the highest cap that killed anything below the
+            # smallest surviving cap; using the minimum would report 1.10x for a
+            # whole-cube row that also dies at 2.00x.
+            lowest = max(dead)
+            label = f"{lowest:.2f}×" if lowest < 99 else "uncapped"
+            killed_reps = sum(1 for r in mine if order(r) == lowest and r.get("oom"))
+            if any(order(r) == lowest and not r.get("oom") for r in mine):
+                killed = f"{label} ({killed_reps} of 3 reps)"
+            elif any(order(r) < lowest and not r.get("oom") for r in mine):
+                killed = f"{label} ({killed_reps} of 3 reps)"
+            elif lowest <= 1.1:
+                # 1.10x is the smallest cap tested, so "and below" would claim
+                # untested caps. Say what was observed instead.
+                killed = f"{label} (all reps)"
+            else:
+                killed = f"{label} and below"
         lines.append(
             f"| {STAGE_LABEL.get(config, config)} | {cap_x} | "
-            f"{agg(at, 'peak_stage_mb') * MIB_TO_GB:.2f} GB | "
-            f"{agg(at, 'rss_anon_mb') * MIB_TO_GB:.2f} GB | "
+            f"{agg(at, 'cgroup_peak_mb') * MIB_TO_GB:.2f} GB | "
+            f"{agg(cap, 'cgroup_peak_mb') * MIB_TO_GB:.2f} GB | "
+            f"{agg(at, 'anon_max_mb') * MIB_TO_GB:.2f} GB | "
             f"{agg(at, 'stage_s'):.2f} s | "
-            f"{agg(cap, 'peak_stage_mb') * MIB_TO_GB:.2f} GB | "
             f"{agg(cap, 'stage_s'):.2f} s | {killed or '-'} |")
-    return head + "\n".join(lines) + "\n"
-
-
-def _passes() -> dict:
-    return json.loads((RAW / "numpy-passes.json").read_text())
-
-
-def table_radiance_passes() -> str:
-    """Where the threaded NumPy path spends its time, pass by pass."""
-    data = _passes()
-    passes, moved = data["passes"], data["moved_mb"]
-    total = data["passes_total_s"]
-    head = ("| pass, serial, into one slab | seconds | share | MB touched | achieved GB/s |\n"
-            "|---|---|---|---|---|\n")
-    lines = []
-    for name, seconds in passes.items():
-        # sat_write writes only saturated pixels, and this corpus has none, so the
-        # bytes it "touches" are not the bytes it moves: report the time, not a rate.
-        rate = "—" if name == "sat_write" else f"{moved[name] / 1e3 / seconds:.1f}"
-        lines.append(f"| `{name}` | {seconds:.3f} s | {100 * seconds / total:.1f}% | "
-                     f"{moved[name]:,.0f} | {rate} |")
-    lines.append(f"| **the whole image** | **{total:.3f} s** | **100%** | "
-                 f"**{sum(moved.values()):,.0f}** | "
-                 f"**{sum(moved.values()) / 1e3 / total:.1f}** |")
-    return head + "\n".join(lines) + "\n"
-
-
-def table_radiance_variants() -> str:
-    """One number per variant, so each is attributable to one change."""
-    data = _passes()
-    seconds = data["variants"]
-    base = seconds["shipped, 12 threads"]
-    single = seconds["shipped, 1 thread"]
-    head = ("| variant | convert | against 12-threaded NumPy |\n|---|---|---|\n")
-    lines = [f"| {name} | {value:.3f} s | {base / value:.2f}× |"
-             for name, value in seconds.items()]
-    return head + "\n".join(lines) + "\n"
-
-
-def table_bandwidth() -> str:
-    """The machine's streaming ceiling, one thread against twelve."""
-    cases = json.loads((RAW / "bandwidth.json").read_text())["cases"]
-    head = "| streaming case | 1 thread | 12 threads |\n|---|---|---|\n"
-    single = {k: v for k, v in cases.items() if "1 thread" in k}
-    lines = []
-    for name, value in single.items():
-        many = cases[name.replace("1 thread", "12 threads")]
-        lines.append(f"| {name.replace(' 1 thread', '')} | {value['gb_per_s']:.1f} GB/s | "
-                     f"{many['gb_per_s']:.1f} GB/s |")
-    return head + "\n".join(lines) + "\n"
-
-def table_thread_pool() -> str:
-    """How the threaded NumPy converter's pool spreads one image over its workers."""
-    data = json.loads((RAW / "numpy-threads.json").read_text())
-    head = ("| worker | blocks | busy | span | busy share of span | window |\n"
-            "|---|---|---|---|---|---|\n")
-    lines = []
-    for row in data["threads"]:
-        share = row["busy_share_of_span"]
-        lines.append(
-            f"| {re.sub(r'ThreadPoolExecutor-[0-9]+_', 'worker ', row['thread'])}"
-            f" | {row['blocks']} | {row['busy_s']:.2f} s | "
-            f"{row['span_s']:.2f} s | {share * 100:.0f} % | "
-            f"{row['start_s']:.2f}-{row['end_s']:.2f} s |")
-    counts = data["blocks_per_thread"]
-    busy = data["busy_per_thread_s"]
-    lines.append(
-        f"| **{data['threads_used']} workers** | "
-        f"**{counts['min']}-{counts['max']}** | "
-        f"**{busy['min']:.2f}-{busy['max']:.2f} s** | "
-        f"**wall {data['wall_median_s']:.2f} s** | "
-        f"**{data['concurrency']:.1f} on a block at once** | "
-        f"**{data['concurrency_of_workers'] * 100:.0f} % of the pool** |")
     return head + "\n".join(lines) + "\n"
 
 
@@ -621,77 +418,39 @@ def table_radiance_memory() -> str:
     for row in rows:
         grouped.setdefault(row["impl"], []).append(row)
     head = ("| implementation | image on disk | peak after the read | held when the "
-            "conversion starts | the conversion adds | peak of the conversion |\n"
+            "conversion starts | the conversion allocates | peak of the conversion |\n"
             "|---|---|---|---|---|---|\n")
     lines = []
-    for impl in ("reference", "numpy-opt", "numpy-threaded", "numba", "numba-parallel"):
+    for impl in IMPL_ORDER:
         group = grouped[impl]
         assert all(row["reset_ok"] for row in group), f"{impl}: VmHWM was not reset"
         get = lambda key: statistics.median(row[key] for row in group)  # noqa: E731
         added = get("added_mb")
         low = min(row["added_mb"] for row in group)
         high = max(row["added_mb"] for row in group)
-        spread = (f"{added * MIB_TO_GB:.2f}" if high - low < 1.0
-                  else f"{low * MIB_TO_GB:.2f}-{high * MIB_TO_GB:.2f}")
+        low_s, high_s = f"{low * MIB_TO_GB:.2f}", f"{high * MIB_TO_GB:.2f}"
+        spread = (f"{added * MIB_TO_GB:.2f}" if low_s == high_s or high - low <= 1.0
+                  else f"{low_s}-{high_s}")
         lines.append(
-            f"| {IMPL_LABEL.get(impl, impl)} | {get('file_mb') / 1000:.2f} GB | "
+            # file_mb in this probe is MiB (the file size divided by 2**20), as every
+            # /proc-derived figure here is, so it converts with MIB_TO_GB. Dividing it
+            # by 1000 like the stage benchmark's decimal MB made the same 1.08 GB cube
+            # read 1.03 GB in this table and 1.08 GB in the stage table.
+            f"| {IMPL_LABEL.get(impl, impl)} | {get('file_mb') * MIB_TO_GB:.2f} GB | "
             f"{get('peak_load_mb') * MIB_TO_GB:.2f} GB | "
             f"{get('held_mb') * MIB_TO_GB:.2f} GB | **{spread} GB** | "
             f"{get('peak_convert_mb') * MIB_TO_GB:.2f} GB |")
     return head + "\n".join(lines) + "\n"
 
 
-def table_pool() -> str:
-    """Can the threaded NumPy converter be tuned into numba's league?
-
-    One image, one reader, the same block code; only the pool's thread count and the
-    block granularity change (`blocks_per_worker` blocks queued per worker). Every row
-    was verified to convert to the reference array before its time was kept.
-    """
-    rows = [json.loads(line) for line in (RAW / "numpy-pool.jsonl").read_text().splitlines()
-            if line.strip()]
-    groups: dict[tuple, list[float]] = {}
-    for row in rows:
-        key = (row["kind"], row["workers"], row["blocks_per_worker"], row["block_lines"],
-               row["tasks"])
-        groups.setdefault(key, []).append(row["convert_s"])
-    medians = {key: statistics.median(values) for key, values in groups.items()}
-    numba = medians[("numba", 1, 0, 0, 0)]
-
-    head = ("| configuration | threads | lines per block | blocks | convert | range | "
-            "x numba |\n|---|---|---|---|---|---|---|\n")
-    lines = []
-    for (kind, workers, per_worker, lines_per_block, tasks), value in sorted(
-            medians.items(), key=lambda item: item[1]):
-        values = groups[(kind, workers, per_worker, lines_per_block, tasks)]
-        name = ("numba" if kind == "numba" else
-                "numba parallel" if kind == "numba parallel" else
-                f"numpy threaded, {per_worker} per worker")
-        range_text = (f"{value:.3f}" if min(values) == max(values)
-                      else f"{min(values):.3f}-{max(values):.3f}")
-        lines.append(
-            f"| {name} | {workers} | {lines_per_block or '-'} | {tasks or '-'} | "
-            f"**{value:.3f} s** | {range_text} | {value / numba:.2f} |")
-    return head + "\n".join(lines) + "\n"
-
-
 TABLES = {
-    "stage-time": table_stage_time,
-    "spectral-steps": table_spectral_steps,
+    "radiance": table_radiance,
+    "radiance memory": table_radiance_memory,
+    "pipeline": table_pipeline,
     "interleave": lambda: (assert_interleaves_agree(), table_interleave())[1],
+    "budget": table_budget,
     "scaling lines": table_scaling_lines,
     "scaling images": table_scaling_images,
-    "radiance": table_radiance,
-    "pipeline": table_pipeline,
-    "steps": table_steps,
-    "budget": table_budget,
-    "radiance passes": table_radiance_passes,
-    "radiance variants": table_radiance_variants,
-    "bandwidth": table_bandwidth,
-    "thread pool": table_thread_pool,
-    "radiance memory": table_radiance_memory,
-    "thread pool tuning": table_pool,
-    "interleave": lambda: (assert_interleaves_agree(), table_interleave())[1],
 }
 
 

@@ -52,7 +52,6 @@ __all__ = [
     "add_geotiff_overviews",
     "convert_geotiff_to_8bit",
     "mosaic_geotiffs",
-    "Pipeline",
     "find_datasets",
     "QuickLookProcessor",
     "RadianceConverter",

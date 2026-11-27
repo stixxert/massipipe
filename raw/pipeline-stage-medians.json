@@ -1,38 +1,38 @@
 {
   "run_quicklook": {
-    "wall_s": 76.8204,
-    "cpu_s": 73.2149,
-    "peak_mb": 4391.2,
+    "wall_s": 79.7768,
+    "cpu_s": 69.7147,
+    "peak_mb": 4338.0,
     "products": 20
   },
   "run_raw_data_processing": {
-    "wall_s": 177.2972,
-    "cpu_s": 167.2865,
-    "peak_mb": 6440.0,
+    "wall_s": 135.9879,
+    "cpu_s": 122.2446,
+    "peak_mb": 6388.5,
     "products": 80
   },
   "create_radiance_rgb_geotiff": {
-    "wall_s": 79.6537,
-    "cpu_s": 70.8593,
-    "peak_mb": 4487.1,
+    "wall_s": 75.8194,
+    "cpu_s": 65.9386,
+    "peak_mb": 4435.3,
     "products": 20
   },
   "run_secondary_processing": {
-    "wall_s": 297.0011,
-    "cpu_s": 279.998,
-    "peak_mb": 7865.4,
+    "wall_s": 181.0291,
+    "cpu_s": 161.57550000000003,
+    "peak_mb": 7525.2,
     "products": 40
   },
   "run_glint_correction": {
-    "wall_s": 260.9215,
-    "cpu_s": 374.0846,
-    "peak_mb": 6108.8,
+    "wall_s": 207.7661,
+    "cpu_s": 321.8752,
+    "peak_mb": 6010.6,
     "products": 40
   },
   "run_mosaics": {
-    "wall_s": 2.3585,
-    "cpu_s": 1.9905,
-    "peak_mb": 1527.0,
+    "wall_s": 2.4319,
+    "cpu_s": 1.9419,
+    "peak_mb": 1472.1,
     "products": 1
   }
 }

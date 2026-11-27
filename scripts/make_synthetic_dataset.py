@@ -1,6 +1,7 @@
 """Write a synthetic MassiPipe dataset: N large BIL images plus Pika L calibration.
 
-    python scripts/make_synthetic_dataset.py --out ~/synth --images 3 --size-gb 1
+    python scripts/make_synthetic_dataset.py --out ~/synth --images 3 --lines 2000 \
+        --seed 20260101 --stamp 20260101
 
 Everything it writes is in the layout and naming MassiPipe expects, so the output
 can be pointed at with ``massipipe --dataset-dir <out>`` and can also be fed to
@@ -25,17 +26,23 @@ Per-image ``imudata/<name>_<n>_imudata.json`` is deliberately not written: the
 pipeline derives it from ``.lcf`` + ``.bil.times`` (``create_imudata_json_file``),
 and a hand-written copy would only be one more thing to get wrong.
 
-Sizes: N=4 at the default size is ~4 GB of cubes, ~7 MB of calibration.
+Sizes: N=4 at the default size is ~4 GB of cubes, ~25 MB of calibration (a
+278 MB unpack, matching the real pack's 504 members).
 """
 
 from __future__ import annotations
 
 import argparse
 import zipfile
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+
+from pika_l_spectral_grids import (
+    CALIBRATION_WAVELENGTHS,
+    RAW_WAVELENGTHS,
+    SPEC_WAVELENGTHS,
+)
 
 # Pika L / Flame-S-VIS-NIR defaults, matching the MASSIMAL test dataset.
 SAMPLES = 900
@@ -44,11 +51,7 @@ CEILING = 4095
 GAIN = 24
 SHUTTER_MS = 9.899
 FRAMERATE = 100.0
-WL_START = 390.86
-WL_STEP = 2.01
 SPEC_BANDS = 2048
-SPEC_WL_START = 339.306
-SPEC_WL_STEP = 0.3828
 
 # A real downwelling spectrum carries Fraunhofer absorption lines, and the
 # pipeline's WavelengthCalibrator fits a polynomial to them — it raises "Less
@@ -63,21 +66,25 @@ FRAUNHOFER_SIGMA_NM = 2.2
 # whatever binning the images were acquired with; the pipeline bins it down.
 CAL_SAMPLES = 900
 CAL_BANDS = 600
-CAL_WL_START = 390.36
-CAL_WL_STEP = 1.0017
 CAL_GAIN = 0.0
 CAL_SHUTTER = 16.334
-DARK_GAINS = (0, 12, 24)
-DARK_SHUTTERS = (5, 10, 15, 20)
+# The real pack has one frame for every gain 0..24 and shutter 5..95 (step 10).
+DARK_GAINS = tuple(range(25))
+DARK_SHUTTERS = tuple(range(5, 100, 10))
 LINES_PER_BLOCK = 64
 
 
-def wavelengths(count: int, start: float, step: float) -> list[float]:
-    return [round(start + step * index, 3) for index in range(count)]
+def spectral_grid(values: tuple[float, ...], count: int) -> list[float]:
+    """Use the sensor's own sample positions; interpolate only for odd test shapes."""
+    if count == len(values):
+        return list(values)
+    source = np.linspace(0.0, 1.0, len(values))
+    target = np.linspace(0.0, 1.0, count)
+    return [round(float(value), 3) for value in np.interp(target, source, values)]
 
 
 def envi_header(shape: tuple[int, int, int], interleave: str, data_type: int,
-                wl: list[float], extra: dict[str, str] | None = None) -> str:
+                wl: list[float] | None, extra: dict[str, str] | None = None) -> str:
     """ENVI header text, field order mirroring what the Resonon software writes."""
     lines, samples, bands = shape
     fields = {"data type": str(data_type), "interleave": interleave,
@@ -86,8 +93,11 @@ def envi_header(shape: tuple[int, int, int], interleave: str, data_type: int,
         fields.update(extra)
     fields["byte order"] = "0"
     fields["header offset"] = "0"
-    fields["wavelength units"] = "nanometers"
+    if wl is not None:
+        fields["wavelength units"] = "nanometers"
     body = "\n".join(f"{key} = {value}" for key, value in fields.items())
+    if wl is None:
+        return f"ENVI\n{body}\n"
     wl_text = ", ".join(f"{value:.3f}" for value in wl)
     return f"ENVI\n{body}\nwavelength = {{{wl_text}}}\n"
 
@@ -131,7 +141,7 @@ def write_lcf(path: Path, n_lines: int, framerate: float, lcf_hz: float,
     """GNSS/IMU track: a straight 8 m/s line, ~120 m up, held inside the image window."""
     lon0, lat0 = origin
     duration = n_lines / framerate
-    count = max(4, int(round((duration + 4.0) * lcf_hz)))
+    count = max(4, int(round(duration * lcf_hz)))
     t = 1300000000.0 - 2.0 + np.arange(count, dtype=np.float64) / lcf_hz  # GPS seconds
     along = (t - t[0] - 2.0) * 8.0
     latitude = lat0 + along / 111320.0
@@ -144,12 +154,19 @@ def write_lcf(path: Path, n_lines: int, framerate: float, lcf_hz: float,
         longitude,
         latitude,
         120.0 + 4.0 * np.sin(along / 30.0),
+        # The delivered LCF has four status/quality columns after the seven the
+        # parser reads; keep them present so the file transfer has the same shape.
+        np.zeros_like(t),
+        np.zeros_like(t),
+        np.full_like(t, 5.0),
+        np.full_like(t, 4.0),
     ])
     np.savetxt(path, track, fmt="%.6f")
 
 
 def write_downwelling_spec(path: Path, rng: np.random.Generator, timestamp: float) -> None:
-    wl = np.asarray(wavelengths(SPEC_BANDS, SPEC_WL_START, SPEC_WL_STEP))
+    """Write a pipeline fixture, not a sensor model: format and line positions only."""
+    wl = np.asarray(SPEC_WAVELENGTHS)
     shape = np.linspace(-1.0, 1.0, SPEC_BANDS, dtype=np.float64)
     spectrum = 2000.0 * np.exp(-1.6 * (shape + 0.15) ** 2) + 250.0
     for centre in FRAUNHOFER_NM:
@@ -163,6 +180,24 @@ def write_downwelling_spec(path: Path, rng: np.random.Generator, timestamp: floa
         envi_header((1, 1, SPEC_BANDS), "bip", 5, wl, extra))
 
 
+ZIP_STAMP = (2026, 1, 1, 0, 0, 0)
+
+
+def zip_write(archive: zipfile.ZipFile, name: str, data: bytes,
+              compress: bool = True) -> None:
+    """Write one member with fixed metadata, so the same data makes the same zip.
+
+    zipfile stamps every member with the current local time by default, which would
+    change the .icp/.dcp hash on every run even when the pixels are identical.
+    The calibration packs store their gain/offset frames uncompressed, so use
+    ``compress=False`` for those members to keep the transfer the same.
+    """
+    info = zipfile.ZipInfo(name, date_time=ZIP_STAMP)
+    info.compress_type = zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
+    info.external_attr = 0o644 << 16
+    archive.writestr(info, data)
+
+
 def write_radiance_pack(path: Path, rng: np.random.Generator) -> None:
     """``.icp``: one gain frame (float64) plus one dark frame per gain/shutter pair.
 
@@ -170,7 +205,7 @@ def write_radiance_pack(path: Path, rng: np.random.Generator) -> None:
     ``spectral binning`` of 1, ``gain`` and ``shutter`` (used to rescale the pack
     to each image's own gain and shutter), and ``ceiling`` on the dark frames.
     """
-    wl = wavelengths(CAL_BANDS, CAL_WL_START, CAL_WL_STEP)
+    wl = list(CALIBRATION_WAVELENGTHS)
     _, band_profile = profiles(CAL_SAMPLES, CAL_BANDS)
     shape = (1, CAL_SAMPLES, CAL_BANDS)
     gain = (0.4 + 1.8 * band_profile)[None, None, :] * np.ones(shape)
@@ -178,32 +213,52 @@ def write_radiance_pack(path: Path, rng: np.random.Generator) -> None:
     gain_extra = {"shutter": f"{CAL_SHUTTER:.3f}", "gain": f"{CAL_GAIN}",
                   "spectral binning": "1", "sample binning": "1"}
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("gain.bip", gain.astype(np.float64).tobytes())
-        archive.writestr("gain.bip.hdr", envi_header(shape, "bip", 5, wl, gain_extra))
+        zip_write(archive, "gain.bip", gain.astype(np.float64).tobytes(), compress=False)
+        zip_write(archive, "gain.bip.hdr", envi_header(shape, "bip", 5, wl, gain_extra),
+                   compress=False)
+        # The real pack also carries a single average offset frame alongside the
+        # per-gain/shutter frames; radiance.py does not select it, but its bytes
+        # are part of what the sensor delivers and what the first unpack writes.
+        offset = 38.0 + rng.normal(0.0, 0.2, shape)
+        zip_write(archive, "offset.bip", offset.astype(np.float64).tobytes(), compress=False)
+        offset_extra = {"shutter": f"{CAL_SHUTTER:.3f}", "gain": f"{CAL_GAIN}",
+                        "spectral binning": "1", "sample binning": "1"}
+        zip_write(archive, "offset.bip.hdr", envi_header(shape, "bip", 5, wl, offset_extra),
+                   compress=False)
         for dark_gain in DARK_GAINS:
             for dark_shutter in DARK_SHUTTERS:
                 name = (f"offset_{CAL_BANDS}bands_{CEILING}ceiling_{dark_gain}gain"
                         f"_{CAL_SAMPLES}samples_{dark_shutter}shutter.bip")
-                dark = 38.0 + rng.random(shape) * 12.0
+                # A coarse correlated field, like a dark frame: same 1.08 MB
+                # member, and a realistic compressed size without pretending
+                # the values are measured detector data.
+                coarse = 38.0 + np.round(
+                    rng.normal(0.0, 1.0, (1, CAL_SAMPLES // 2, CAL_BANDS // 2)))
+                dark = np.repeat(np.repeat(coarse, 2, axis=1), 2, axis=2)
                 dark_extra = {"ceiling": str(CEILING), "shutter": str(dark_shutter),
                               "gain": f"{dark_gain:.1f}", "spectral binning": "1",
                               "sample binning": "1"}
-                archive.writestr(name, dark.astype(np.uint16).tobytes())
-                archive.writestr(name + ".hdr", envi_header(shape, "bip", 12, wl, dark_extra))
+                zip_write(archive, name, dark.astype(np.uint16).tobytes())
+                zip_write(archive, name + ".hdr",
+                           envi_header(shape, "bip", 12, None, dark_extra))
 
 
 def write_downwelling_pack(path: Path, rng: np.random.Generator) -> None:
     """``.dcp``: sensitivity (float64) and dark current (float32) spectra."""
-    wl = wavelengths(SPEC_BANDS, SPEC_WL_START, SPEC_WL_STEP)
+    wl = list(SPEC_WAVELENGTHS)
     shape = np.linspace(-1.0, 1.0, SPEC_BANDS, dtype=np.float64)
     sensitivity = 0.8 + 1.4 * np.exp(-1.6 * (shape + 0.15) ** 2) + rng.random(SPEC_BANDS) * 0.01
     dark = 95.0 + rng.random(SPEC_BANDS) * 8.0
     extra = {"shutter": "6.0"}  # irradiance.py reads shutter from both spectra
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("gain.spec", sensitivity.astype(np.float64).tobytes())
-        archive.writestr("gain.spec.hdr", envi_header((1, 1, SPEC_BANDS), "bip", 5, wl, extra))
-        archive.writestr("offset.spec", dark.astype(np.float32).tobytes())
-        archive.writestr("offset.spec.hdr", envi_header((1, 1, SPEC_BANDS), "bip", 4, wl, extra))
+        # The real .dcp members are stored, not deflated.
+        zip_write(archive, "gain.spec", sensitivity.astype(np.float64).tobytes(),
+                  compress=False)
+        zip_write(archive, "gain.spec.hdr",
+                  envi_header((1, 1, SPEC_BANDS), "bip", 5, wl, extra), compress=False)
+        zip_write(archive, "offset.spec", dark.astype(np.float32).tobytes(), compress=False)
+        zip_write(archive, "offset.spec.hdr",
+                  envi_header((1, 1, SPEC_BANDS), "bip", 4, wl, extra), compress=False)
 
 
 def lines_for_size(size_gb: float, samples: int, bands: int, itemsize: int = 2) -> int:
@@ -215,38 +270,49 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, type=Path, help="dataset directory to create")
     parser.add_argument("--images", type=int, default=1, help="number of raw images")
     parser.add_argument("--size-gb", type=float, default=1.0, help="target size per image")
+    parser.add_argument("--lines", type=int, default=0,
+                        help="exact line count; overrides --size-gb")
     parser.add_argument("--samples", type=int, default=SAMPLES)
     parser.add_argument("--bands", type=int, default=BANDS)
     parser.add_argument("--flight", default="flight01", help="flight directory / image prefix")
     parser.add_argument("--framerate", type=float, default=FRAMERATE)
-    parser.add_argument("--lcf-hz", type=float, default=10.0)
+    parser.add_argument("--lcf-hz", type=float, default=200.0)
     parser.add_argument("--interleave", choices=("bil", "bip"), default="bil",
                         help="raw images are BIL on the camera; BIP only for load tests")
     parser.add_argument("--origin", nargs=2, type=float, default=(10.02, 59.05),
                         metavar=("LON", "LAT"))
     parser.add_argument("--seed", type=int, default=20260101)
+    parser.add_argument("--stamp", default="20260101",
+                        help="date suffix on the calibration pack names; fixed so a "
+                             "rerun on another day produces the same file names")
     parser.add_argument("--skip-existing", action="store_true",
                         help="leave images that already have the right size alone")
     args = parser.parse_args(argv)
 
-    rng = np.random.default_rng(args.seed)
     flight_dir = args.out / "0_raw" / args.flight
     calibration_dir = args.out / "calibration"
     flight_dir.mkdir(parents=True, exist_ok=True)
     calibration_dir.mkdir(parents=True, exist_ok=True)
 
-    n_lines = lines_for_size(args.size_gb, args.samples, args.bands)
+    n_lines = args.lines or lines_for_size(args.size_gb, args.samples, args.bands)
     image_mb = n_lines * args.samples * args.bands * 2 / 2**20
     print(f"{args.images} x {image_mb:,.0f} MB ({n_lines:,} lines x {args.samples} samples "
           f"x {args.bands} bands, uint16 {args.interleave}) -> {flight_dir}")
 
-    wl = wavelengths(args.bands, WL_START, WL_STEP)
+    wl = spectral_grid(RAW_WAVELENGTHS, args.bands)
     image_extra = {
         "ceiling": str(CEILING), "sample binning": "1", "spectral binning": "2",
         "shutter": f"{SHUTTER_MS:.3f}", "shutter units": "milliseconds",
         "gain": str(GAIN), "framerate": f"{args.framerate:g}",
+        "direction": "logo right", "flip radiometric calibration": "False",
+        "target": args.flight,
     }
     for index in range(1, args.images + 1):
+        # One stream per image, and one for its downwelling spectrum, so skipping
+        # an image that already exists cannot change any later image, its spectrum,
+        # or the calibration packs.
+        rng = np.random.default_rng(args.seed + index)
+        rng_spec = np.random.default_rng(args.seed + 2_000_000 + index)
         stem = f"{args.flight}_Pika_L_{index}"
         bil_path = flight_dir / f"{stem}.{args.interleave}"
         if args.skip_existing and bil_path.exists() and \
@@ -261,14 +327,16 @@ def main(argv: list[str] | None = None) -> int:
         write_lcf(flight_dir / f"{stem}.lcf", n_lines, args.framerate, args.lcf_hz,
                   tuple(args.origin))
         write_downwelling_spec(
-            flight_dir / f"{args.flight}_downwelling_{index}_pre.spec", rng,
+            flight_dir / f"{args.flight}_downwelling_{index}_pre.spec", rng_spec,
             timestamp=1693389754.505 + index)
 
-    stamp = datetime.now().strftime("%Y%m%d")
+    # Calibration has its own stream, independent of the number of images.
+    rng_cal = np.random.default_rng(args.seed + 1_000_000)
+    stamp = args.stamp
     icp_path = calibration_dir / f"SyntheticRad_{stamp}.icp"
     dcp_path = calibration_dir / f"SyntheticDownwelling_{stamp}.dcp"
-    write_radiance_pack(icp_path, rng)
-    write_downwelling_pack(dcp_path, rng)
+    write_radiance_pack(icp_path, rng_cal)
+    write_downwelling_pack(dcp_path, rng_cal)
     print(f"  {icp_path.name}: {icp_path.stat().st_size / 2**20:,.1f} MB")
     print(f"  {dcp_path.name}: {dcp_path.stat().st_size / 2**20:,.1f} MB")
     print(f"done: {args.images * image_mb / 1024:,.2f} GB of cubes in {args.out}")

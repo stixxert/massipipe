@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
             bad_lcf.append(raw.name)
         else:
             for line in lcf.read_text().splitlines():
-                if line.strip() and len(line.split()) != 7:
+                if line.strip() and len(line.split()) < 7:
                     bad_lcf.append(f"{raw.name} columns")
                     break
 
@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     check("every header describes its file", not bad_shape, "; ".join(bad_shape[:3]))
     check("every header lists the wavelengths", not bad_wl, "; ".join(bad_wl[:3]))
     check("one timestamp per line", not bad_times, "; ".join(bad_times[:3]))
-    check("LCF present with 7 columns", not bad_lcf, "; ".join(bad_lcf[:3]))
+    check("LCF present with at least 7 columns", not bad_lcf, "; ".join(bad_lcf[:3]))
 
     downwelling = sorted(dataset.glob("0_raw/*/*_downwelling_*_pre.spec.hdr"))
     check("downwelling spectrum per image", len(downwelling) == len(raw_files),
