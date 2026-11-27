@@ -87,18 +87,18 @@ frame, clamp negatives, optionally zero a pixel whose raw value reaches saturati
 and cast to uint16. Every arm is proven element-identical before timing.
 
 **Design.** Five implementations × 20 images × 3 cold reps. The reader and the
-write are held fixed; only the conversion changes. `numpy-opt` and `numpy-threaded`
+writer are held fixed; only the conversion changes. `numpy-opt` and the threaded NumPy arm
 use the same allocation: one preallocated float32 cube and one uint16 output. They
 differ only in whether the line loop runs on one thread or twelve. The reference
 keeps two float32 cubes alive; the fused kernels write straight into the uint16
 output.
 
 <!-- BEGIN table:radiance -->
-| implementation | load | convert | write | stage | stage range | × today | peak of the cell |
+| implementation | load | compute | save | stage | stage range | × today | peak of the cell |
 |---|---|---|---|---|---|---|---|
 | NumPy reference | 3.40 s | 1.738 s | 1.51 s | 6.59 s | 6.15-6.88 s | 1.00× | 6.49 GB |
 | NumPy optimised | 3.36 s | 1.122 s | 1.51 s | 6.03 s | 5.85-6.11 s | 1.09× | 5.41 GB |
-| NumPy threaded | 3.36 s | 1.013 s | 1.50 s | 5.89 s | 5.71-6.04 s | 1.12× | 5.54 GB |
+| NumPy parallel | 3.36 s | 1.013 s | 1.50 s | 5.89 s | 5.71-6.04 s | 1.12× | 5.54 GB |
 | Numba | 3.42 s | 0.938 s | 1.23 s | 5.61 s | 5.39-5.70 s | 1.18× | 4.38 GB |
 | Numba parallel | 3.38 s | 0.224 s | 1.23 s | 4.86 s | 4.71-4.98 s | 1.36× | 4.39 GB |
 
@@ -108,8 +108,8 @@ output.
 ![What the conversion allocates, on top of the image it inherited](figures/figB2-radiance-memory.svg)
 
 **B.1 A 7.8× kernel is a 1.4× stage.** Conversion falls from 1.738 s to 0.224 s,
-but the stage only falls from 6.59 s to 4.86 s, because reading and writing the
-cube cost 3.40 s and 1.23-1.51 s and do not move. Read and write are 69-76 % of
+but the stage only falls from 6.59 s to 4.86 s, because loading and saving the
+cube cost 3.40 s and 1.23-1.51 s and do not move. Load and save are 69-76 % of
 the three NumPy stages and 88 % of the parallel one, so there is a ceiling no
 converter can pass; reporting kernel speedups without the stage would report a
 step, not the pipeline.
@@ -122,7 +122,8 @@ added memory going from 4.32 GB to 3.24 GB (1.33× less).
 **B.3 Threads on the same buffer buy 2 % of the stage, not memory.** With the
 same whole-cube allocation as `numpy-opt`, twelve threads take conversion from
 1.122 s to 1.013 s (1.11×) but the stage only from 6.03 s to 5.89 s (1.02×), and
-the conversion adds 3.37 GB against 3.24 GB, so it saves no memory either. The
+the conversion adds 3.37 GB against 3.24 GB, so it saves no memory either. Both
+parallel rows use twelve threads; the difference is the threading layer. The
 fused kernels are the time win: 0.938 s single-threaded
 (1.18× stage) and 0.224 s parallel (1.36× stage). Threads divide the arithmetic but
 move the same bytes; only the fused kernel removes the whole-cube temporaries.
@@ -132,7 +133,7 @@ move the same bytes; only the fused kernel removes the whole-cube temporaries.
 |---|---|---|---|---|---|
 | NumPy reference | 1.08 GB | 4.32 GB | 2.37 GB | **4.32 GB** | 6.69 GB |
 | NumPy optimised | 1.08 GB | 4.32 GB | 2.37 GB | **3.24 GB** | 5.61 GB |
-| NumPy threaded | 1.08 GB | 4.32 GB | 2.37 GB | **3.37 GB** | 5.74 GB |
+| NumPy parallel | 1.08 GB | 4.32 GB | 2.37 GB | **3.37 GB** | 5.74 GB |
 | Numba | 1.08 GB | 4.32 GB | 2.37 GB | **1.13 GB** | 3.50 GB |
 | Numba parallel | 1.08 GB | 4.32 GB | 2.37 GB | **1.14 GB** | 3.51 GB |
 

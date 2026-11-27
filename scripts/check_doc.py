@@ -69,7 +69,7 @@ def per_image(config_key, rows_in: list[dict], metric: str) -> dict[str, float]:
 IMPL_ORDER = ("reference", "numpy-opt", "numpy-threaded", "numba", "numba-parallel")
 # The class name as the software spells it. Nothing shorter and nothing invented.
 IMPL_LABEL = {"reference": "NumPy reference", "numpy-opt": "NumPy optimised",
-              "numpy-threaded": "NumPy threaded", "numba": "Numba",
+              "numpy-threaded": "NumPy parallel", "numba": "Numba",
               "numba-parallel": "Numba parallel"}
 
 
@@ -95,17 +95,17 @@ def table_radiance() -> str:
     if not med:
         return "_raw/radiance-matrix.jsonl missing_"
     base = med["reference"]["stage_s"]
-    head = ("| implementation | load | convert | write | stage | stage range | "
+    head = ("| implementation | load | compute | save | stage | stage range | "
             "× today | peak of the cell |\n|---|---|---|---|---|---|---|---|\n")
     lines = []
     for impl in IMPL_ORDER:
         if impl not in med:
             continue
         d = med[impl]
-        write = d["save_s"] + d["flush_s"]
+        save = d["save_s"] + d["flush_s"]
         lines.append(
             f"| {IMPL_LABEL[impl]} | {d['load_s']:.2f} s | {d['convert_s']:.3f} s | "
-            f"{write:.2f} s | {d['stage_s']:.2f} s | "
+            f"{save:.2f} s | {d['stage_s']:.2f} s | "
             f"{d['stage_min_s']:.2f}-{d['stage_max_s']:.2f} s | "
             f"{base / d['stage_s']:.2f}× | {d['peak_stage_mb'] * MIB_TO_GB:.2f} GB |")
     return head + "\n".join(lines) + "\n"

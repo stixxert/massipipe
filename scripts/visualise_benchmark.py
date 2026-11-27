@@ -25,19 +25,15 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import to_rgb
 from matplotlib.patches import Patch
 
+from figure_palette import REMAINDER_COLOR, SPAN_COLORS
 from massipipe.timing import aggregate_tag_files
 
 NANOSECONDS_PER_SECOND = 1_000_000_000
 
 # Spans recorded one level under a phase, used to split a phase bar into parts.
 SPAN_TAGS = ("data_load", "data_compute", "data_save")
-SPAN_COLORS = {
-    "data_load": "#4C78A8",
-    "data_compute": "#F58518",
-    "data_save": "#54A24B",
-}
+
 SPAN_LABELS = {"data_load": "load", "data_compute": "compute", "data_save": "save"}
-REMAINDER_COLOR = "#BAB0AC"
 PROFILE_HATCHES = ("", "///", "...", "xxx")
 # Stage names whose leading token is the product, qualified by the tokens after it.
 PRODUCT_NAMES = ("radiance", "reflectance")

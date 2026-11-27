@@ -27,6 +27,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch  # noqa: E402
 
+from figure_palette import FAMILY, PHASE, SPAN_KEYS  # noqa: E402
+
 mpl.rcParams.update({
     "svg.fonttype": "path",     # text as outlines: identical on any machine
     "font.size": 9,
@@ -66,16 +68,7 @@ BAR = 0.62
 NEUTRAL = "#595959"         # single-metric bars: one series, no colour needed
 REFERENCE = "#d9d9d9"       # the data itself, drawn as a bar rather than a line
 DIVIDER = "#BAB0AC"
-# The radiance cell is one implementation doing three things in order, so its
-# three parts are a single-hue ramp. The pipeline figure borrows the palette
-# scripts/visualise_benchmark.py already uses for exactly these spans
-# (data_load / data_compute / data_save / other), so a reader who has seen the
-# project's profile charts recognises the colours.
-PHASE = {"load": "#1F3D5C", "convert": "#4D7FAE", "write": "#A8C6E0"}
-SPAN_COLOURS = {"data_load": "#4C78A8", "data_compute": "#F58518",
-                "data_save": "#54A24B", "other": "#BAB0AC"}
-FAMILY = {"numpy": "#4C78A8", "numba": "#F58518"}   # figB2: hue = implementation family
-LOSS_LIGHTEN = 0.62   # how far a span is tinted where it was not using the CPU
+
 
 # Row labels are what the code calls them, plus what they mean.
 # "numpy-opt" is a separate class in the code: one preallocated float32 cube and
@@ -87,7 +80,7 @@ LOSS_LIGHTEN = 0.62   # how far a span is tinted where it was not using the CPU
 RADIANCE_ROWS = [
     ("reference", "NumPy reference"),
     ("numpy-opt", "NumPy optimised"),
-    ("numpy-threaded", "NumPy threaded"),
+    ("numpy-threaded", "NumPy parallel"),
     ("numba", "Numba"),
     ("numba-parallel", "Numba parallel"),
 ]
@@ -231,7 +224,7 @@ def _exclusive_split(summaries, children, tags) -> dict[str, list[float]]:
     version of this figure that summed every phase event and double-counted reads
     nested inside a compute call.
     """
-    totals: dict[str, list[float]] = {key: [0.0, 0.0] for key in SPAN_COLOURS}
+    totals: dict[str, list[float]] = {key: [0.0, 0.0] for key in SPAN_KEYS}
 
     def accumulate(path) -> None:
         wall, cpu = summaries[path]
@@ -244,7 +237,7 @@ def _exclusive_split(summaries, children, tags) -> dict[str, list[float]]:
         own_cpu = max(cpu - child_cpu, 0.0)
         if own_wall <= dust(wall):
             return
-        key = path[-1] if path[-1] in SPAN_COLOURS else "other"
+        key = path[-1] if path[-1] in SPAN_KEYS else "other"
         totals[key][0] += own_wall
         totals[key][1] += own_cpu
 
@@ -293,7 +286,7 @@ def stage_phases() -> tuple[dict[str, dict], list[str]]:
     unmapped: set[str] = set()
     out: dict[str, dict] = {}
     for stage, aliases in STAGE_TAGS.items():
-        merged = {key: [0.0, 0.0] for key in SPAN_COLOURS}
+        merged = {key: [0.0, 0.0] for key in SPAN_KEYS}
         for path in summaries:
             if len(path) != 2 or path[0] != "pipeline":
                 continue
@@ -305,7 +298,7 @@ def stage_phases() -> tuple[dict[str, dict], list[str]]:
         out[stage] = {"wall": {key: value[0] for key, value in merged.items()},
                       "cpu": {key: value[1] for key, value in merged.items()}}
     for path in summaries:
-        if len(path) == 2 and path[0] == "pipeline" and path[1] not in SPAN_COLOURS:
+        if len(path) == 2 and path[0] == "pipeline" and path[1] not in SPAN_KEYS:
             if not any(path[1] in aliases for aliases in STAGE_TAGS.values()):
                 unmapped.add(path[1])
     return out, sorted(unmapped)
@@ -367,7 +360,7 @@ def step_rows(summaries: dict[tuple[str, ...], dict]) -> list[tuple[str, ...]]:
     # a top-level `pipeline/data_load` is a phase with no step around it: the chart
     # drops those spans itself, and they stay inside the whole-run row
     names = [path[-1] for path in summaries if len(path) == 2
-             and path[0] == "pipeline" and path[-1] not in SPAN_COLOURS
+             and path[0] == "pipeline" and path[-1] not in SPAN_KEYS
              # irradiance is one-dimensional and folded into the Radiance stage;
              # a sub-pixel row is not a stage the figure can show.
              and path[-1] != "irradiance"]
@@ -427,8 +420,8 @@ def label(ax, x, y, text, bold=False, inside=False):
 def fig1_radiance_time(data: dict[str, dict]) -> Path:
     fig, ax = frame(len(RADIANCE_ROWS), 2.45)
     left = [0.0] * len(RADIANCE_ROWS)
-    for part, key in (("load", "load_s"), ("convert", "convert_s"),
-                      ("write", "write_s")):
+    for part, key in (("load", "load_s"), ("compute", "convert_s"),
+                      ("save", "write_s")):
         values = [data[impl][key] for impl, _ in RADIANCE_ROWS]
         ax.barh(range(len(values)), values, left=left, height=BAR,
                 color=PHASE[part], edgecolor="none", label=part, zorder=3)
