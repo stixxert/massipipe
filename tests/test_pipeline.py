@@ -1,4 +1,6 @@
-from massipipe.pipeline import run, setup
+import zipfile
+
+from massipipe.pipeline import export, run, setup
 
 
 def _configured_context(example_dataset_dir):
@@ -35,3 +37,14 @@ def test_pipeline_end_to_end(example_dataset_dir):
         assert all(path.exists() for path in paths)
     assert product_paths.mosaic_rad.exists()
     assert product_paths.mosaic_rad_gc.exists()
+
+
+def test_pipeline_export(example_dataset_dir):
+    context = _configured_context(example_dataset_dir)
+    run(context)
+    export(context)
+
+    zip_path = example_dataset_dir / "processed" / (example_dataset_dir.name + ".zip")
+    assert zip_path.exists()
+    with zipfile.ZipFile(zip_path) as archive:
+        assert any(name.startswith("1a_radiance/") for name in archive.namelist())

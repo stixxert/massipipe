@@ -1386,7 +1386,7 @@ def export(runtime_context: RuntimeContext) -> None:
 
     # Copy "best" mosaic to separate directory
     if runtime_context.config.massipipe_options.mosaic.visualization_mosaic == "radiance":
-        mosaic_source_path = runtime_context.base_product_paths.mosaic
+        mosaic_source_path = runtime_context.product_paths.mosaic_rad
     else:
         mosaic_source_path = runtime_context.product_paths.mosaic_rad_gc
 
