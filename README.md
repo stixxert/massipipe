@@ -1,218 +1,193 @@
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.14748766.svg)](https://doi.org/10.5281/zenodo.14748766)
+# MassiPipe: radiance conversion and pipeline measurements
 
-# MassiPipe - a data processing pipeline for MASSIMAL hyperspectral images
-Pipeline and library for processing hyperspectral images. The pipeline was developed as
-part of the MASSIMAL project; "Mapping of Algae and Seagrass using Spectral Imaging and
-MAchine Learning". The project acquired a large set of hyperspectral images of
-shallow-water areas in Norway, which were used for mapping marine habitats. 
+MassiPipe ([repository](https://github.com/mh-skjelvareid/massipipe)) with four radiance
+converters added next to the existing reference implementation, plus the timing and memory
+instrumentation that measures them.
 
-The pipeline was developed based on data from a Resonon airborne remote sensing system,
-with a [Pika L](https://resonon.com/Pika-L) hyperspectral camera and a
-[Flame-S-VIS-NIR](https://www.oceanoptics.com/blog/flame-series-general-purpose-spectrometers/)
-spectrometer with a cosine corrector for measuring downwelling irradiance. Parts of the
-pipeline are custom-built for this system. However, other parts can be used for any
-hyperspectral image in the [ENVI file
-format](https://www.nv5geospatialsoftware.com/docs/ENVIImageFiles.html). 
+The measurements the report quotes come from this package: `massipipe/radiance.py` and
+`scripts/radiance_arms.py` hold the conversions that were compared, `massipipe/timing.py` the
+spans that timed them, and [EXPERIMENTS.md](EXPERIMENTS.md) is the measurement report, with
+`figures/` beside it. Nothing here implements the design the report proposes: its properties
+are specifications an implementation is judged against, and no part of this package runs them.
 
+`make test` compares the shipped converters with the reference implementation on the same
+inputs, on a fresh clone and with no corpus. To reproduce the tables, `make data` rebuilds the
+corpus from one seed (21.6 GB) and `make measure` reruns the batch; `make check` then fails if
+a table disagrees with the rows that batch wrote. The rows are not shipped.
 
-## Citation
-If you use this software in your own work, please cite it as
+## The radiance converters
 
-- Title: "MassiPipe - a data processing pipeline for MASSIMAL hyperspectral images"
-- Author: Martin Hansen Skjelvareid
-- DOI: [10.5281/zenodo.14748766](https://doi.org/10.5281/zenodo.14748766)
+Radiance conversion takes the raw digital numbers (DNs) of an image and turns them into
+radiance: subtract a dark frame, multiply by the conversion frame, clamp negatives, zero the
+spectra that hit saturation, and store the result as `uint16`. On a corpus image that means
+reading a 1.08 GB cube, working on a float32 copy of it and writing a cube of the same
+shape, so most of the time goes on moving bytes. How much of the arithmetic can be avoided,
+and how much memory it needs, is what the five implementations in the report test.
 
-## Installation
-MassiPipe uses a number of external libraries. Some of these are easily installed using
-pip, but GDAL (the [Geospatial Data Abstraction Library](https://gdal.org/en/latest/))
-and [rasterio](https://rasterio.readthedocs.io/en/stable/index.html) (which builds on
-GDAL) can be more difficult to install. We recommend using conda for creating a virtual
-environment and installing GDAL and rasterio, and then installing the MassiPipe package
-with pip.
+Four of the five are in the package, behind one interface; the fifth only exists for the
+benchmark:
 
-Create environment with GDAL and rasterio, installing from conda-forge channel (change
-"massipipe" environment name and python version to your preference):
+| Converter | How it works | File |
+|---|---|---|
+| `RadianceConverter` (reference) | whole-cube NumPy expressions, with two full-size float32 cubes alive | `massipipe/radiance.py` |
+| `NumpyOptimisedRadianceConverter` | one preallocated float32 cube, arithmetic in place | `massipipe/radiance.py` |
+| `NumbaOptimisedRadianceConverter` | per-pixel compiled kernel writing straight into the `uint16` output | `massipipe/radiance.py` |
+| `NumbaOptimisedParallelRadianceConverter` | the same kernel over `prange`, twelve threads | `massipipe/radiance.py` |
+| `NumpyOptimisedThreadedRadianceConverter` | the optimised NumPy arithmetic over a thread pool; not in the package | `scripts/radiance_arms.py` |
 
-    conda create -n massipipe python=3.12 
-    conda activate massipipe    
-    conda install -c conda-forge gdal rasterio
+The report calls these five the reference, optimised NumPy, multithreaded NumPy, Numba and
+Numba parallel implementations, and its tables carry those names.
 
-Download massipipe from the [massipipe GitHub
-repository](https://github.com/mh-skjelvareid/massipipe) (download as zip or use git
-clone). Navigate to the root folder of the repo and install using pip ("." indicates
-installation of package in current directory):
+Choose one by setting it on the runtime context before the run:
 
-    pip install .
+```python
+from massipipe.pipeline import setup, run
+from massipipe.radiance import NumpyOptimisedRadianceConverter   # optional: another converter
 
-If you're a developer, you may want to install massipipe in "editable" mode instead, and
-also install optional dependencies that are used in development:
-    
-    pip install -e .[dev]
-
-To register the virtual environment for use with Jupyter notebooks, run
-
-    conda activate massipipe
-    python -m ipykernel install --user --name=massipipe
-
-## Documentation
-[MassiPipe documentation](https://mh-skjelvareid.github.io/massipipe/)
-
-## Quick start
-### Processing published (radiance) data
-Datasets which have already been processed by MassiPipe and have been exported/published
-are organized as follows:
-``` { .text .no-copy }
-    ├── 1a_radiance
-    │   ├── rgb
-    |   |   ├── <DatasetName>_<ImageNumber>_radiance_rgb.tiff
-    |   |   └── ...
-    │   ├── <DatasetName>_<ImageNumber>_irradiance.spec
-    │   ├── <DatasetName>_<ImageNumber>_irradiance.spec.hdr
-    │   ├── <DatasetName>_<ImageNumber>_radiance.bip
-    │   ├── <DatasetName>_<ImageNumber>_radiance.bip.hdr
-    │   └── ...
-    └── imudata
-    │   ├── <DatasetName>_<ImageNumber>_imudata.json
-    │   └── ...
-    └── orthomosaic
-    │   └── <DatasetName>_<ImageType>_rgb.tiff
-    └── config.seabee.yaml
+context = setup("path/to/dataset")
+context.config.massipipe_options.reflectance.create = True       # products are off by default
+context.radiance_converter = NumpyOptimisedRadianceConverter
+run(context)
 ```
 
-The config.seabee.yaml contains the parameters used to process the data before
-publication. To create additional image products based on the dataset (e.g. reflectance
-images), either modify the YAML file directly, or load the original parameters and
-modify them before running the pipeline. 
+A run that sets nothing uses `RadianceConverter` and behaves as the released pipeline does.
+Its products are the same bytes as the released pipeline's for everything outside the
+glint-corrected images: the radiance cube, the irradiance spectrum and their headers, the
+three-band image, the preview image, the radiance mosaic, the reflectance cube and header,
+the geotransform, the imudata JSON and the config file. The glint-corrected products cannot
+be compared byte for byte anywhere, including between two runs of the released pipeline,
+because glint correction trains on a random sample of the reference image and
+`massipipe/utils.py` seeds no generator. The three alternative converters compute what the
+reference computes, which `tests/test_radiance_arms.py` and `scripts/bench_radiance.py
+verify` both check, and `scripts/compare_with_upstream.sh` repeats the product comparison
+against a checkout of the released package.
 
-The example below shows how a pipeline is used to process a published dataset at path
-`dataset_dir`, using the "config" object to specify that reflectance images and glint
-corrected radiance images should be created:
-``` { .python}
-    from massipipe import Pipeline
-    pipeline = Pipeline(dataset_dir)
-    pipeline.config.reflectance.create = True
-    pipeline.config.radiance_gc.create = True
-    pipeline.run()
+## The measurement tooling
+
+`massipipe/timing.py` wraps a stage or a conversion in a span and writes one JSONL line per
+span with wall time and CPU time; peak resident memory is read from `/proc` around the
+points where it grows, in `scripts/probe_radiance_memory.py` and
+`scripts/profile_pipeline.py`. `scripts/` also builds the synthetic corpus from one seed,
+checks that an input is cold before timing it, runs three complete pipeline runs with a
+fresh process each, and regenerates every table and figure in the report from the measured
+rows.
+
+The pipeline runs through `setup()` and `run()` over a validated `RuntimeContext`, and
+`python -m massipipe <dataset_dir>` does the same from the command line. Code written
+against the released package's `Pipeline(dataset_dir).run()` needs the two calls in the
+snippet above.
+
+## Running the experiments
+
+Install the dependencies once with conda and pip, build the corpus once, then run the
+batch. The corpus is 21.6 GB and the batch takes roughly an hour on the machine described
+in the report.
+
+```sh
+# 0. once: dependencies (GDAL and rasterio from conda, the rest from pip)
+conda create -n massipipe python=3.12 && conda activate massipipe
+conda install -c conda-forge gdal rasterio
+pip install -e .[dev]
+
+# 1. once: build the twenty-image synthetic corpus, 21.6 GB
+make data
+
+# 2. measure: five radiance implementations, a memory measurement, three cold pipeline runs
+#    (about an hour of measurement on the machine in EXPERIMENTS.md)
+make measure
 ```
 
-After processing, the images are can be found in the folders "1b_radiance_gc" and
-"2a_reflectance".
+Leave room on the disk. The pipeline writes about 85 GB of output into the corpus
+directory, so plan for something like 110 GB free, and `scripts/preflight.py` stops the
+batch before it starts if the disk cannot hold what the product set writes. The corpus goes
+in `$HOME/hsibench/corpus`; `make data ROOT=/srv/fast/hsibench` and the matching
+`make measure ROOT=...` put it on another disk. If the conda environment is not active,
+name the interpreter: `make measure PYTHON=/path/to/python`.
 
-### Processing raw data
-The pipeline can use raw images (not yet calibrated to spectral radiance units) combined
-with a set of calibration files as the starting point for processing. Raw datasets
-should be organized as follows:
-``` { .text .no-copy }
-    ├── 0_raw
-    │   ├── <Raw data folder 1>
-    │   │   ├── <ImageSetName>_downwelling_1_pre.spec
-    │   │   ├── <ImageSetName>_downwelling_1_pre.spec.hdr
-    │   │   ├── <ImageSetName>_Pika_L_1.bil
-    │   │   ├── <ImageSetName>_Pika_L_1.bil.hdr
-    │   │   ├── <ImageSetName>_Pika_L_1.bil.times
-    │   │   └── <ImageSetName>_Pika_L_1.lcf
-    │   ├── <Raw data folder 2>
-    │   └── ...
-    └── calibration
-    │   ├── <downwelling_calibration_file>.dcp
-    │   └── <radiance_calibration_file>.icp
-    └── config.seabee.yaml
+After a batch, `make check` compares the report's tables with the rows the batch wrote and
+`make figures` redraws the four figures. Neither of them measures anything again.
+
+### What the package holds
+
+The report and its four figures are part of the package. The rows they are generated from
+are not: `make measure` writes `raw/`, a few hundred kilobytes of JSON lines describing what
+one machine did on one day, and every table in the report is the median of those rows. So
+`make check` and `make figures` need a batch before they can do anything, and they name the
+file that is missing when there is none. `make test` runs without one. The rows stay out of
+the package: `runs/` and `raw/` are where a batch writes them, and both are ignored.
+
+### What each target runs
+
+| Target | Command | What it writes |
+|---|---|---|
+| `make data` | `scripts/prepare_data.sh` | `$ROOT/corpus`: 20 raw cubes, calibration, one seed |
+| `make measure` | `scripts/run_all.sh` | `raw/*.jsonl`, `runs/`, then tables and figures |
+| `make check` | `scripts/check_doc.py --check` | nothing; fails if a table is stale or its rows are missing |
+| `make figures` | `scripts/plot_results.py` | `figures/figB1…figC2.svg` |
+| `make test` | `python -m pytest -q` | nothing |
+
+`scripts/run_all.sh` runs everything in one sequence. It checks the corpus, the glint
+setting and the free disk before it changes anything on disk, keeps the rows it is about to
+replace in `runs/previous/`, and stops at the first failed step so that one `raw/` never
+holds rows from two code states. The pipeline runs last, because it fills the disk and a
+fuller disk writes more slowly.
+
+### Environment variables
+
+The defaults are what the report used. The variables are there so that a small corpus can
+stand in for the twenty-image one, and so the settings the measurement depends on are
+visible:
+
+| Variable | Default | What it changes |
+|---|---|---|
+| `HSI_IMAGES`, `HSI_LINES` | 20, 2000 | corpus size for `make data`, and the count `preflight.py` expects |
+| `HSI_SEED` | 20260101 | the corpus's seed; the same seed produces the same bytes |
+| `HSI_FLIGHT` | flight01 | the flight folder name inside `0_raw/` |
+| `HSI_FORCE` | unset | rebuild the corpus even if it already exists |
+| `HSI_SKIP_PRODUCTS` | three products | the product set a pipeline run skips |
+| `HSI_RADIANCE_WORKERS` | every CPU | threads in the two multithreaded radiance arms |
+| `HSI_DATASET` | `$HOME/hsibench/corpus` | the dataset the benchmark and the memory measurement read |
+
+For a quick check that the batch works, without the 21.6 GB corpus:
+
+```sh
+make data ROOT=/tmp/smoke HSI_IMAGES=2 HSI_LINES=120
+make measure ROOT=/tmp/smoke HSI_IMAGES=2 HSI_LINES=120
 ```
 
-Note that the structure of the 0_raw folder is the structure created directly by the
-Pika L camera. The config.seabee.yaml file is used to modify the processing of the
-specific dataset. If no such config file is present, a template with defaults is created
-when a Pipeline object is instantiated.
+That takes about two minutes and writes rows of its own, but it leaves the report's tables
+and figures alone, since those belong to the twenty-image batch.
 
-Use a pipeline to process a dataset at path `dataset_dir`, using only default
-parameters:
-``` { .python}
-    from massipipe import Pipeline
-    pipeline = Pipeline(dataset_dir)
-    pipeline.run()
-```
-A config file with name "seabee.config.yaml" is created in the root directory of the
-dataset. The pipeline runs and produces all default output image products ("quicklook"
-images, calibrated irradiance spectra, calibrated radiance images, RGB mosaic)
+### What is in `scripts/`
 
-After processing, the dataset has the following structure (files not shown), with
-processed files in folders `1a_radiance`, `geotransform`, `imudata`, `mosaics`, and
-`quicklook`. Logs from each processing are saved to the `logs` folder.
-``` { .text .no-copy }
-    ├── 0_raw
-    │   ├── <Raw data folder 1>
-    │   ├── <Raw data folder 2>
-    │   └── ...
-    ├── 1a_radiance
-    │   ├── <DatasetName>_<ImageNumber>_irradiance.spec
-    │   ├── <DatasetName>_<ImageNumber>_irradiance.spec.hdr
-    │   ├── <DatasetName>_<ImageNumber>_radiance.bip
-    │   ├── <DatasetName>_<ImageNumber>_radiance.bip.hdr
-    │   └── ...
-    ├── calibration
-    │   ├── downwelling_calibration_spectra
-    │   └── radiance_calibration_frames
-    ├── geotransform
-    ├── imudata
-    ├── logs
-    ├── mosaics
-    ├── quicklook
-    └── config.seabee.yaml
+```text
+prepare_data.sh            build the corpus from one seed
+make_synthetic_dataset.py  Pika L shaped cubes, headers, calibration, navigation
+pika_l_spectral_grids.py   the Pika L band centres the corpus uses
+preflight.py               refuse a corpus or a disk the batch cannot finish on
+record_env.py              write raw/environment.json: the machine and its inputs
+bench_radiance.py          experiment B: five arms, cold, three interleaved reps
+radiance_arms.py           the multithreaded NumPy form, kept out of the package
+probe_radiance_memory.py   B's memory: loading ↑, held after loading, conversion ↑
+profile_pipeline.py        experiment C: one cold run, one row per stage
+run_corpus_runs.sh         three cold pipeline runs, one process each
+run_all.sh                 the whole batch in one sequence
+check_doc.py               regenerate the tables from raw/, fail on drift
+plot_results.py            redraw the four figures from raw/
+figure_palette.py          the colours the figures share
+visualise_benchmark.py     the per-run summary plot_results prints
+cache_control.py           the one definition of a cold input
+compare_with_upstream.sh   run this code and a released checkout, compare products
 ```
 
-Note that if some data is missing (e.g. downwelling irradiance), some of the data
-products will not be created. 
+Inside the package, `massipipe/radiance.py` holds the converters, `massipipe/timing.py`
+holds the spans, `massipipe/pipeline.py` the stages, and `massipipe/config.py` the runtime
+context those stages read.
 
+## Credits
 
-
-## The MASSIMAL research project 
-This dataset was collected as part of the "MASSIMAL" project (Mapping of Algae and
-Seagrass using Spectral Imaging and Machine Learning). The project was conducted in the
-period 2020-2024, and data collection and field work was performed at various locations
-along the Norwegian coast in the period 2021-2023. 
-
-The project was financed by the Norwegian Research Council (8 MNOK) and by UiT the
-Arctic University of Norway (600 kNOK), and was a collaboration between 
-
-- UiT the Arctic University of Norway ("UiT")
-- Norwegian Institute for Water Research ("NIVA")
-- Nord University ("Nord")
-
-The following researchers were the main contributors to the project:
-
-- Martin Hansen Skjelvareid (principal investigator), UiT
-- Katalin Blix, UiT
-- Eli Rinde, NIVA
-- Kasper Hancke, NIVA
-- Maia Røst Kile, NIVA
-- Galice Guillaume Hoarau, Nord
-
-All UAV flights were piloted by Sigfinn Andersen at FlyLavt AS, Bodø.
-
-Additional information about the project can be found on the following websites:
-- [UiT project page](https://en.uit.no/project/massimal)
-- [Cristin research database project
-  page](https://app.cristin.no/projects/show.jsf?id=2054355)
-- [Norwegian Research Council project
-  page](https://prosjektbanken.forskningsradet.no/project/FORISS/301317)
-- [SeaBee data portal with Massimal
-  data](https://geonode.seabee.sigma2.no/catalogue/#/search?q=massimal&f=dataset)
-
-## License
-MassiPipe is distributed under the terms described in the LICENSE file. Please refer to
-the LICENSE file for complete details about usage and distribution rights.
-
-
-## Contributing
-Contributions of all kinds are welcome! If you'd like to contribute to this project,
-please fork the repository and submit a pull request with your proposed changes. Before
-starting work on a significant change, consider opening an issue to discuss your ideas. 
-
-Bug reports, feature suggestions, documentation improvements, and any other ideas for
-improving MassiPipe are welcome. If you have a dataset collected using a different
-hyperspectral camera than that used here (Resonon Pika L) and want to use MassiPipe to
-process the data, get in touch - we are interested in example datasets for expanding the
-pipeline to other hyperspcetral cameras. Thanks!
-
-
-
+MassiPipe, its documentation and the pipeline measured here are Martin Hansen Skjelvareid's
+work, released under the terms in [LICENSE](LICENSE). Cite the released software:
+[10.5281/zenodo.14748766](https://doi.org/10.5281/zenodo.14748766). The MASSIMAL project
+background, the camera descriptions and the contribution guidelines are in the released
+package's [README](https://github.com/mh-skjelvareid/massipipe#readme).

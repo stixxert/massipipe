@@ -58,16 +58,17 @@ The dataset shold be organized as follows:
 
 Note that the structure of the 0_raw folder is the structure created directly by the
 Pika L camera. The config.seabee.yaml file is used to modify the processing of the specific
-dataset. If no such config file is present, a template with defaults is created when a
-Pipeline object is instantiated.
+dataset. If no such config file is present, a template with defaults is written when the dataset
+is set up with `setup()`.
 
-Use a pipeline to process a dataset at path `dataset_dir`, using only default parameters:
+Process a dataset, using only default parameters, by naming its directory:
 ``` { .python}
-    from massipipe import Pipeline
-    pipeline = Pipeline(dataset_dir)
-    pipeline.run()
+    from massipipe.pipeline import setup, run
+
+    context = setup("path/to/dataset")
+    run(context)
 ```
-A config file with name "seabee.config.yaml" is created in the root directory of
+A config file with name "config.seabee.yaml" is created in the root directory of
 the dataset. The pipeline runs and produces all default output image products
 ("quicklook" images, calibrated irradiance spectra, calibrated radiance images, RGB
 mosaic)
@@ -126,14 +127,14 @@ publication. To create additional image products based on the dataset (e.g. refl
 images), either modify the YAML file directly, or load the original parameters and
 modify them before running the pipeline. 
 
-The example below shows how a pipeline is used to process a published dataset at path
-`dataset_dir`, using the "config" object to specify that reflectance images should be
-created:
+The example below shows how the "config" object of a run is used to specify that
+reflectance images should be created:
 ``` { .python}
-    from massipipe import Pipeline
-    pipeline = Pipeline(dataset_dir)
-    pipeline.config.reflectance.create = True
-    pipeline.run()
+    from massipipe.pipeline import setup, run
+
+    context = setup("path/to/dataset")
+    context.config.massipipe_options.reflectance.create = True
+    run(context)
 ```
 
 After processing, reflectance images are can be found in the folder "2a_reflectance".
