@@ -171,3 +171,8 @@ notebooks/modify_datasets/
 notes/
 uv.lock
 draft/
+
+# experiment output, not source: runs/ is a batch in progress, raw/ is the rows it
+# writes. Both are produced by `make measure` and are never committed.
+runs/
+raw/
