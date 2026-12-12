@@ -13,10 +13,9 @@ import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Sequence, Union
+from typing import Sequence, Type, Union
 
 import yaml
-from pipefunc import pipefunc
 from pydantic import ValidationError
 
 from massipipe.config import (
@@ -43,8 +42,9 @@ from massipipe.glint import FlatSpecGlintCorrector, HedleyGlintCorrector
 from massipipe.irradiance import IrradianceConverter, WavelengthCalibrator
 from massipipe.mosaic import add_geotiff_overviews, convert_geotiff_to_8bit, mosaic_geotiffs
 from massipipe.quicklook import QuickLookProcessor
-from massipipe.radiance import RadianceConverter
+from massipipe.radiance import IRadianceConverter, Radiance, RadianceConverter
 from massipipe.reflectance import ReflectanceConverter
+from massipipe.timing import profiled
 from massipipe.utils import add_header_mapinfo, header_contains_mapinfo
 
 # Get logger
@@ -488,6 +488,22 @@ def create_and_save_geotransform(runtime_context: RuntimeContext) -> None:
             logger.exception(f"Error creating geotransform based on {imu_data_path.name}")
             continue
 
+def create_rad_converter(runtime_context: RuntimeContext) -> IRadianceConverter:
+    return create_custom_rad_converter(runtime_context, RadianceConverter)
+
+
+def create_custom_rad_converter(
+    runtime_context: RuntimeContext,
+    constructor: Type[RadianceConverter],
+) -> IRadianceConverter:
+    return constructor(
+        runtime_context.calibration_paths.radiance,
+        set_saturated_pixels_to_zero=(
+            runtime_context.config.massipipe_options.radiance.set_saturated_pixels_to_zero
+        ),
+    )
+
+
 def convert_raw_images_to_radiance(runtime_context: RuntimeContext) -> None:
     """Convert raw hyperspectral images (DN) to radiance (microflicks)"""
 
@@ -495,9 +511,11 @@ def convert_raw_images_to_radiance(runtime_context: RuntimeContext) -> None:
 
     runtime_context.base_product_paths.radiance.mkdir(exist_ok=True)
 
-    radiance_converter = RadianceConverter(
-        runtime_context.calibration_paths.radiance,
-        set_saturated_pixels_to_zero=runtime_context.config.massipipe_options.radiance.set_saturated_pixels_to_zero,
+    radiance_converter = Radiance(
+        radiance_converter=create_custom_rad_converter(
+            runtime_context,
+            runtime_context.radiance_converter,
+        ),
     )
 
     raw_paths, rad_paths = runtime_context.product_paths.raw, runtime_context.product_paths.radiance
@@ -509,7 +527,7 @@ def convert_raw_images_to_radiance(runtime_context: RuntimeContext) -> None:
 
         logger.info(f"Converting {raw_path.name} to radiance")
         try:
-            radiance_converter.convert_raw_file_to_radiance(raw_path, rad_path)
+            radiance_converter.convert_raw_file(raw_path, rad_path)
         except Exception as e:
             logger.exception(f"Error converting {raw_path.name} to radiance.")
             continue
@@ -589,6 +607,7 @@ def create_rgb_geotiff(
                 logger.error("No ENVI header map info or geotransform file - skipping.")
                 continue
 
+@profiled("radiance_rgb")
 def create_radiance_rgb_geotiff(runtime_context: RuntimeContext) -> None:
         """Create georeferenced RGB GeoTIFF versions of radiance"""
 
@@ -635,6 +654,7 @@ def convert_raw_spectra_to_irradiance(runtime_context: RuntimeContext) -> None:
                 logger.exception(f"Irradiance conversion failed for {raw_spec_path.name}")
                 continue
 
+@profiled("irradiance")
 def calibrate_irradiance_wavelengths(runtime_context: RuntimeContext) -> None:
     """Calibrate irradiance wavelengths using Fraunhofer absorption lines"""
 
@@ -661,6 +681,7 @@ def calibrate_irradiance_wavelengths(runtime_context: RuntimeContext) -> None:
                 )
                 continue
 
+@profiled("radiance_gc")
 def glint_correct_radiance_images(runtime_context: RuntimeContext) -> None:
     """Remove water surface reflections of sun and sky light"""
 
@@ -720,6 +741,7 @@ def glint_correct_radiance_images(runtime_context: RuntimeContext) -> None:
                 logger.exception(f"Glint correction failed for {rad_image.name}")
                 continue
 
+@profiled("radiance_gc_rgb")
 def create_glint_corrected_radiance_rgb_geotiff(runtime_context: RuntimeContext) -> None:
     """Create georeferenced GeoTIFF versions of glint corrected radiance"""
 
@@ -853,6 +875,7 @@ def add_mapinfo_to_radiance_header(runtime_context: RuntimeContext) -> None:
             logger.exception(f"Error adding map info to {rad_path.name}")
             continue
 
+@profiled("reflectance_gc")
 def glint_correct_reflectance_images(runtime_context: RuntimeContext) -> None:
     """Correct for sun and sky glint in reflectance images"""
 
@@ -930,6 +953,7 @@ def glint_correct_reflectance_images(runtime_context: RuntimeContext) -> None:
     else:
         logger.error("Unrecognized glint correction method specified in configuration.")
 
+@profiled("reflectance_gc_rgb")
 def create_glint_corrected_reflectance_rgb_geotiff(runtime_context: RuntimeContext) -> None:
     """Create georeferenced GeoTIFF versions of glint corrected reflectance"""
 
@@ -948,6 +972,7 @@ def create_glint_corrected_reflectance_rgb_geotiff(runtime_context: RuntimeConte
         rgb_wl=_config.general.rgb_wl,
     )
 
+@profiled("mosaic")
 def mosaic_geotiffs_managed(
         geotiff_paths: list[Path],
         mosaic_path: Path,
@@ -1019,8 +1044,8 @@ def mosaic_radiance_gc_geotiffs(runtime_context: RuntimeContext) -> None:
     _mosaic_config = runtime_context.config.massipipe_options.mosaic
 
     rad_gc_rgb_paths, mosaic_rad_gc_paths =(
-        runtime_context.product_paths.radiance_rgb,
-        runtime_context.product_paths.mosaic_rad
+        runtime_context.product_paths.radiance_gc_rgb,
+        runtime_context.product_paths.mosaic_rad_gc
     )
 
     mosaic_geotiffs_managed(
@@ -1318,6 +1343,7 @@ def setup(dataset_dir: str | os.PathLike[str],
         product_paths=ProductPaths(),
         config=config,
         base_filenames=[],
+        radiance_converter=RadianceConverter,
     )
 
     if data_starting_point == "raw":

@@ -3,6 +3,9 @@
 Provides functions for reading, writing, and exporting YAML configuration files,
 and defines Pydantic models for Massipipe processing options.
 """
+
+from __future__ import annotations
+
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -33,7 +36,7 @@ class RuntimeContext(BaseModel):
     config: Config
     data_starting_point: DataStartingPoint
     base_filenames: list[str]
-
+    radiance_converter: Any  # TODO: IRadianceConverter - pydantic not cooperating
 
 class BootstrapOptions(BaseModel):
     dataset_dir: Path
